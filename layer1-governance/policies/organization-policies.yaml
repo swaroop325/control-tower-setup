@@ -1,0 +1,105 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 1 - Governance: AWS Organizations preventive policies (SCP + RCP) created
+  and attached to target OUs via native AWS::Organizations::Policy. No Lambda.
+  Deploy in the Organizations management account.
+
+# ---------------------------------------------------------------------------
+# NOTE
+# ---------------------------------------------------------------------------
+# CloudFormation cannot read the sibling .json files at deploy time, so the
+# policy documents are inlined here. The .json files in this folder are the
+# human-readable source of truth; keep them in sync with the Content below.
+#
+# Policy types must be enabled on the organization root before use:
+#   aws organizations enable-policy-type --root-id <ROOT_ID> --policy-type SERVICE_CONTROL_POLICY
+#   aws organizations enable-policy-type --root-id <ROOT_ID> --policy-type RESOURCE_CONTROL_POLICY
+# ---------------------------------------------------------------------------
+
+Parameters:
+  OrgId:
+    Type: String
+    Description: Organization ID (o-xxxx), used in the RCP org-perimeter condition
+    AllowedPattern: "^o-[0-9a-z]{10,32}$"
+
+  TargetOuId:
+    Type: String
+    Description: OU ID to attach the policies to (e.g. ou-1111-11111111)
+
+  AttachScp:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Attach the deny-root SCP to the target OU
+
+  AttachRcp:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Attach the org-perimeter RCP to the target OU
+
+Conditions:
+  DoAttachScp: !Equals [!Ref AttachScp, "true"]
+  DoAttachRcp: !Equals [!Ref AttachRcp, "true"]
+
+Resources:
+  DenyRootScp:
+    Type: "AWS::Organizations::Policy"
+    Properties:
+      Name: deny-root-user-actions
+      Description: Denies all actions performed by the account root user
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyRootUserActions
+            Effect: Deny
+            Action: "*"
+            Resource: "*"
+            Condition:
+              StringLike:
+                "aws:PrincipalArn": "arn:aws:iam::*:root"
+      TargetIds: !If
+        - DoAttachScp
+        - [!Ref TargetOuId]
+        - !Ref "AWS::NoValue"
+      Tags:
+        - Key: ManagedBy
+          Value: control-tower-setup
+
+  EnforceOrgRcp:
+    Type: "AWS::Organizations::Policy"
+    Properties:
+      Name: enforce-org-identity-perimeter
+      Description: Denies cross-org access to S3 and AssumeRole (identity perimeter)
+      Type: RESOURCE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnforceOrgIdentityPerimeter
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - "s3:*"
+              - "sts:AssumeRole"
+            Resource: "*"
+            Condition:
+              StringNotEqualsIfExists:
+                "aws:PrincipalOrgID": !Ref OrgId
+              BoolIfExists:
+                "aws:PrincipalIsAWSService": "false"
+      TargetIds: !If
+        - DoAttachRcp
+        - [!Ref TargetOuId]
+        - !Ref "AWS::NoValue"
+      Tags:
+        - Key: ManagedBy
+          Value: control-tower-setup
+
+Outputs:
+  ScpId:
+    Description: Deny-root SCP ID
+    Value: !Ref DenyRootScp
+  RcpId:
+    Description: Org-perimeter RCP ID
+    Value: !Ref EnforceOrgRcp

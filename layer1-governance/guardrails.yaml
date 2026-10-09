@@ -1,0 +1,91 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 1 - Governance: Control Tower controls (guardrails) enabled on target
+  OUs via the native AWS::ControlTower::EnabledControl resource. No Lambda.
+  Deploy in the Organizations management account (or a delegated admin).
+
+# ---------------------------------------------------------------------------
+# HOW TO USE
+# ---------------------------------------------------------------------------
+# Each control is enabled on a target OU. You need:
+#   - the control's GLOBAL identifier ARN, from the AWS Control Tower controls
+#     library (format: arn:aws:controlcatalog:::control/<OPAQUE_ID>), and
+#   - the target OU ARN (format: arn:aws:organizations::<ACCT>:ou/<ORG>/<OU_ID>).
+#
+# This template ships three common, no-parameter guardrails, each behind an
+# enable toggle so you can turn them on/off without editing resources. Add more
+# by copying a resource block and adding a matching parameter + condition.
+# ---------------------------------------------------------------------------
+
+Parameters:
+  TargetOuArn:
+    Type: String
+    Description: >-
+      ARN of the OU to apply controls to, e.g.
+      arn:aws:organizations::111122223333:ou/o-exampleorgid/ou-1111-11111111
+
+  Partition:
+    Type: String
+    Default: aws
+    AllowedValues: [aws, aws-us-gov, aws-cn]
+    Description: AWS partition (used to build control-catalog ARNs)
+
+  EnableDisallowPublicRdsControl:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Detective control - detect RDS instances with public access.
+      Control catalog ID: 5kvme4m5d2b4d7if2bba7dp7x
+
+  EnableDisallowCrossRegionNetworkingControl:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Preventive control - disallow cross-region networking.
+      Control catalog ID: dvuaav61i5cnfazfelmvn9m6k
+
+  EnableEncryptedVolumesControl:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Detective control - detect unencrypted EBS volumes.
+      Control catalog ID: 503uicglhjkokaajywfpt6ros
+
+Conditions:
+  DeployDisallowPublicRds: !Equals [!Ref EnableDisallowPublicRdsControl, "true"]
+  DeployDisallowCrossRegionNetworking:
+    !Equals [!Ref EnableDisallowCrossRegionNetworkingControl, "true"]
+  DeployEncryptedVolumes: !Equals [!Ref EnableEncryptedVolumesControl, "true"]
+
+Resources:
+  DisallowPublicRdsControl:
+    Type: "AWS::ControlTower::EnabledControl"
+    Condition: DeployDisallowPublicRds
+    Properties:
+      ControlIdentifier:
+        !Sub "arn:${Partition}:controlcatalog:::control/5kvme4m5d2b4d7if2bba7dp7x"
+      TargetIdentifier: !Ref TargetOuArn
+
+  DisallowCrossRegionNetworkingControl:
+    Type: "AWS::ControlTower::EnabledControl"
+    Condition: DeployDisallowCrossRegionNetworking
+    Properties:
+      ControlIdentifier:
+        !Sub "arn:${Partition}:controlcatalog:::control/dvuaav61i5cnfazfelmvn9m6k"
+      TargetIdentifier: !Ref TargetOuArn
+
+  EncryptedVolumesControl:
+    Type: "AWS::ControlTower::EnabledControl"
+    Condition: DeployEncryptedVolumes
+    Properties:
+      ControlIdentifier:
+        !Sub "arn:${Partition}:controlcatalog:::control/503uicglhjkokaajywfpt6ros"
+      TargetIdentifier: !Ref TargetOuArn
+
+Outputs:
+  AppliedTo:
+    Description: OU the controls were applied to
+    Value: !Ref TargetOuArn

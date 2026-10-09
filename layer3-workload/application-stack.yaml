@@ -1,0 +1,347 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 3 - Workload: a highly available web application matching the reference
+  architecture - CloudFront + AWS WAF in front, Route 53 DNS, an Application Load
+  Balancer, an EC2 Auto Scaling group in private subnets, and a Multi-AZ Amazon
+  RDS database. No Lambda. Deploy into a workload (Prod/UAT) account.
+
+  Deploys into an EXISTING VPC with at least two public and two private subnets
+  across two Availability Zones.
+
+  NOTE: When EnableCloudFront + EnableWaf are both true, the WAFv2 WebACL uses
+  Scope: CLOUDFRONT, which requires this stack to be deployed in us-east-1.
+  If you deploy in another Region, set EnableWaf=false (or EnableCloudFront=false).
+
+Parameters:
+  VpcId:
+    Type: "AWS::EC2::VPC::Id"
+    Description: VPC to deploy into
+
+  PublicSubnetIds:
+    Type: "List<AWS::EC2::Subnet::Id>"
+    Description: Two public subnets (for the ALB) in different AZs
+
+  PrivateSubnetIds:
+    Type: "List<AWS::EC2::Subnet::Id>"
+    Description: Two private subnets (for EC2 and RDS) in different AZs
+
+  InstanceType:
+    Type: String
+    Default: t3.small
+    Description: EC2 instance type for the application tier
+
+  LatestAmiId:
+    Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Latest Amazon Linux 2023 AMI (resolved from SSM)
+
+  DbEngine:
+    Type: String
+    Default: mysql
+    AllowedValues: [mysql, postgres]
+    Description: RDS engine
+
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.small
+    Description: RDS instance class
+
+  DbUsername:
+    Type: String
+    Default: appadmin
+    Description: RDS master username
+
+  EnableMultiAz:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Enable RDS Multi-AZ synchronous replication
+
+  EnableWaf:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Attach an AWS WAF WebACL to CloudFront
+
+  EnableCloudFront:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Front the ALB with CloudFront
+
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Optional Route 53 hosted zone ID for a DNS record (blank to skip)
+
+  DomainName:
+    Type: String
+    Default: ""
+    Description: Optional FQDN for the Route 53 record (blank to skip)
+
+  DesiredCapacity:
+    Type: Number
+    Default: 2
+    Description: Desired number of app instances
+
+Conditions:
+  MultiAz: !Equals [!Ref EnableMultiAz, "true"]
+  UseWaf: !And
+    - !Equals [!Ref EnableWaf, "true"]
+    - !Equals [!Ref EnableCloudFront, "true"]
+  UseCloudFront: !Equals [!Ref EnableCloudFront, "true"]
+  IsPostgres: !Equals [!Ref DbEngine, postgres]
+  MakeDnsRecord: !And
+    - !Not [!Equals [!Ref HostedZoneId, ""]]
+    - !Not [!Equals [!Ref DomainName, ""]]
+
+Resources:
+  # ----------------------------------------------------------------------- #
+  # Security groups
+  # ----------------------------------------------------------------------- #
+  AlbSecurityGroup:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupDescription: ALB ingress from the internet (HTTP)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP from anywhere (CloudFront or direct)
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-alb-sg"
+
+  AppSecurityGroup:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupDescription: App tier - only from ALB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+          Description: HTTP from the ALB
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-app-sg"
+
+  DbSecurityGroup:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupDescription: DB tier - only from app tier
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !If [IsPostgres, 5432, 3306]
+          ToPort: !If [IsPostgres, 5432, 3306]
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+          Description: DB port from the app tier
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db-sg"
+
+  # ----------------------------------------------------------------------- #
+  # Application tier: ALB + ASG
+  # ----------------------------------------------------------------------- #
+  LoadBalancer:
+    Type: "AWS::ElasticLoadBalancingV2::LoadBalancer"
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets: !Ref PublicSubnetIds
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-alb"
+
+  TargetGroup:
+    Type: "AWS::ElasticLoadBalancingV2::TargetGroup"
+    Properties:
+      VpcId: !Ref VpcId
+      Port: 80
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckPath: /
+      HealthCheckProtocol: HTTP
+      Matcher:
+        HttpCode: "200"
+
+  Listener:
+    Type: "AWS::ElasticLoadBalancingV2::Listener"
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  LaunchTemplate:
+    Type: "AWS::EC2::LaunchTemplate"
+    Properties:
+      LaunchTemplateName: !Sub "${AWS::StackName}-lt"
+      LaunchTemplateData:
+        InstanceType: !Ref InstanceType
+        ImageId: !Ref LatestAmiId
+        SecurityGroupIds:
+          - !Ref AppSecurityGroup
+        MetadataOptions:
+          HttpTokens: required
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            dnf install -y httpd
+            echo "<h1>OK - $(hostname -f)</h1>" > /var/www/html/index.html
+            systemctl enable --now httpd
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub "${AWS::StackName}-app"
+
+  AutoScalingGroup:
+    Type: "AWS::AutoScaling::AutoScalingGroup"
+    Properties:
+      VPCZoneIdentifier: !Ref PrivateSubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: "1"
+      MaxSize: "4"
+      DesiredCapacity: !Ref DesiredCapacity
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 120
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-asg"
+          PropagateAtLaunch: true
+
+  # ----------------------------------------------------------------------- #
+  # Data tier: Multi-AZ RDS
+  # ----------------------------------------------------------------------- #
+  DbSubnetGroup:
+    Type: "AWS::RDS::DBSubnetGroup"
+    Properties:
+      DBSubnetGroupDescription: Private subnets for RDS
+      SubnetIds: !Ref PrivateSubnetIds
+
+  DbSecret:
+    Type: "AWS::SecretsManager::Secret"
+    Properties:
+      Name: !Sub "${AWS::StackName}-db-credentials"
+      Description: RDS master credentials
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username":"${DbUsername}"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludeCharacters: "\"@/\\"
+
+  Database:
+    Type: "AWS::RDS::DBInstance"
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: !Ref DbEngine
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: !If [MultiAz, true, false]
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:password}}"
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DbSecurityGroup
+      BackupRetentionPeriod: 7
+      DeletionProtection: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-db"
+
+  # ----------------------------------------------------------------------- #
+  # Edge: WAF + CloudFront
+  # ----------------------------------------------------------------------- #
+  WebAcl:
+    Type: "AWS::WAFv2::WebACL"
+    Condition: UseWaf
+    Properties:
+      Name: !Sub "${AWS::StackName}-waf"
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub "${AWS::StackName}-waf"
+      Rules:
+        - Name: AWSManagedCommonRules
+          Priority: 0
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: common-rules
+
+  Distribution:
+    Type: "AWS::CloudFront::Distribution"
+    Condition: UseCloudFront
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultCacheBehavior:
+          TargetOriginId: alb-origin
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+        Origins:
+          - Id: alb-origin
+            DomainName: !GetAtt LoadBalancer.DNSName
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+              HTTPPort: 80
+        WebACLId: !If [UseWaf, !GetAtt WebAcl.Arn, !Ref "AWS::NoValue"]
+        PriceClass: PriceClass_100
+
+  # ----------------------------------------------------------------------- #
+  # DNS
+  # ----------------------------------------------------------------------- #
+  DnsRecord:
+    Type: "AWS::Route53::RecordSet"
+    Condition: MakeDnsRecord
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget: !If
+        - UseCloudFront
+        - DNSName: !GetAtt Distribution.DomainName
+          HostedZoneId: Z2FDTNDATAQYW2 # CloudFront fixed hosted zone ID
+        - DNSName: !GetAtt LoadBalancer.DNSName
+          HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+
+Outputs:
+  LoadBalancerDns:
+    Description: ALB DNS name
+    Value: !GetAtt LoadBalancer.DNSName
+  CloudFrontDomain:
+    Condition: UseCloudFront
+    Description: CloudFront distribution domain
+    Value: !GetAtt Distribution.DomainName
+  DatabaseEndpoint:
+    Description: RDS endpoint address
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseSecretArn:
+    Description: Secrets Manager ARN for DB credentials
+    Value: !Ref DbSecret

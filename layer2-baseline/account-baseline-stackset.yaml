@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 2 - Baseline: a service-managed CloudFormation StackSet that deploys a
+  per-account baseline to every account in the target OUs, and auto-deploys to
+  new accounts as they land. No Lambda. Deploy in the management account (or
+  delegated administrator) with Organizations trusted access for StackSets
+  enabled.
+
+Parameters:
+  TargetOuIds:
+    Type: CommaDelimitedList
+    Description: >-
+      OU IDs to deploy the baseline into (e.g. ou-1111-11111111,ou-2222-22222222).
+      New accounts added to these OUs receive the baseline automatically.
+
+  StackSetRegions:
+    Type: CommaDelimitedList
+    Default: "us-east-1"
+    Description: Regions to deploy the baseline stack instances into
+
+  SecurityAccountId:
+    Type: String
+    Description: Account ID of the Security account (trusted for cross-account roles)
+    AllowedPattern: "^[0-9]{12}$"
+
+  BaselineRoleName:
+    Type: String
+    Default: SecurityAuditRole
+    Description: Name of the cross-account audit role created in each account
+
+Resources:
+  AccountBaselineStackSet:
+    Type: "AWS::CloudFormation::StackSet"
+    Properties:
+      StackSetName: account-baseline
+      Description: Per-account security/governance baseline
+      PermissionModel: SERVICE_MANAGED
+      AutoDeployment:
+        Enabled: true
+        RetainStacksOnAccountRemoval: false
+      CallAs: SELF
+      Capabilities:
+        - CAPABILITY_NAMED_IAM
+      ManagedExecution:
+        Active: true
+      Parameters:
+        - ParameterKey: SecurityAccountId
+          ParameterValue: !Ref SecurityAccountId
+        - ParameterKey: BaselineRoleName
+          ParameterValue: !Ref BaselineRoleName
+      StackInstancesGroup:
+        - DeploymentTargets:
+            OrganizationalUnitIds: !Ref TargetOuIds
+          Regions: !Ref StackSetRegions
+      OperationPreferences:
+        FailureTolerancePercentage: 10
+        MaxConcurrentPercentage: 50
+        RegionConcurrencyType: PARALLEL
+      TemplateBody: |
+        AWSTemplateFormatVersion: "2010-09-09"
+        Description: Per-account baseline (cross-account audit role + SSM marker)
+        Parameters:
+          SecurityAccountId:
+            Type: String
+          BaselineRoleName:
+            Type: String
+        Resources:
+          SecurityAuditRole:
+            Type: "AWS::IAM::Role"
+            Properties:
+              RoleName: !Ref BaselineRoleName
+              AssumeRolePolicyDocument:
+                Version: "2012-10-17"
+                Statement:
+                  - Effect: Allow
+                    Principal:
+                      AWS: !Sub "arn:${AWS::Partition}:iam::${SecurityAccountId}:root"
+                    Action: "sts:AssumeRole"
+                    Condition:
+                      Bool:
+                        "aws:MultiFactorAuthPresent": "true"
+              ManagedPolicyArns:
+                - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+              Tags:
+                - Key: ManagedBy
+                  Value: control-tower-setup
+          BaselineMarker:
+            Type: "AWS::SSM::Parameter"
+            Properties:
+              Name: /control-tower-setup/baseline-version
+              Type: String
+              Value: "1.0.0"
+              Description: Marker indicating the account baseline is applied
+        Outputs:
+          SecurityAuditRoleArn:
+            Value: !GetAtt SecurityAuditRole.Arn
+
+Outputs:
+  StackSetId:
+    Description: StackSet ID for the account baseline
+    Value: !Ref AccountBaselineStackSet

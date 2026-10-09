@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 1 - Governance: Organizational Unit structure (Core / Prod / UAT) for the
+  Control Tower landing zone. Deploy in the Organizations management account.
+  Skip this stack if the OUs already exist and reference their IDs directly in
+  later layers.
+
+Parameters:
+  RootId:
+    Type: String
+    Description: >-
+      The Organizations Root ID (e.g. r-xxxx). Find with:
+      aws organizations list-roots --query 'Roots[0].Id'
+    AllowedPattern: "^r-[0-9a-z]{4,32}$"
+
+  CoreOuName:
+    Type: String
+    Default: Core
+    Description: Name of the Core OU (shared services, log archive, security)
+
+  ProdOuName:
+    Type: String
+    Default: Prod
+    Description: Name of the Production OU
+
+  UatOuName:
+    Type: String
+    Default: UAT
+    Description: Name of the UAT OU
+
+Resources:
+  CoreOU:
+    Type: "AWS::Organizations::OrganizationalUnit"
+    Properties:
+      Name: !Ref CoreOuName
+      ParentId: !Ref RootId
+      Tags:
+        - Key: Purpose
+          Value: core-shared-security-logging
+
+  ProdOU:
+    Type: "AWS::Organizations::OrganizationalUnit"
+    Properties:
+      Name: !Ref ProdOuName
+      ParentId: !Ref RootId
+      Tags:
+        - Key: Purpose
+          Value: production-workloads
+
+  UatOU:
+    Type: "AWS::Organizations::OrganizationalUnit"
+    Properties:
+      Name: !Ref UatOuName
+      ParentId: !Ref RootId
+      Tags:
+        - Key: Purpose
+          Value: uat-workloads
+
+Outputs:
+  CoreOuId:
+    Description: Core OU ID
+    Value: !Ref CoreOU
+    Export:
+      Name: !Sub "${AWS::StackName}-CoreOuId"
+  ProdOuId:
+    Description: Prod OU ID
+    Value: !Ref ProdOU
+    Export:
+      Name: !Sub "${AWS::StackName}-ProdOuId"
+  UatOuId:
+    Description: UAT OU ID
+    Value: !Ref UatOU
+    Export:
+      Name: !Sub "${AWS::StackName}-UatOuId"

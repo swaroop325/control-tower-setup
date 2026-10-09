@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 2 - Baseline: resources deployed INTO the Security account - an SNS topic
+  for security notifications and a cross-account read role that the management/
+  audit tooling can assume. No Lambda. Deploy in the Security account.
+
+Parameters:
+  ManagementAccountId:
+    Type: String
+    Description: Management account ID allowed to assume the cross-account role
+    AllowedPattern: "^[0-9]{12}$"
+
+  NotificationEmail:
+    Type: String
+    Default: ""
+    Description: Optional email to subscribe to the security SNS topic (leave blank to skip)
+
+  CrossAccountRoleName:
+    Type: String
+    Default: SecurityHubReadRole
+    Description: Name of the cross-account role created in the Security account
+
+Conditions:
+  HasEmail: !Not [!Equals [!Ref NotificationEmail, ""]]
+
+Resources:
+  SecurityNotificationsTopic:
+    Type: "AWS::SNS::Topic"
+    Properties:
+      TopicName: security-notifications
+      DisplayName: Security Notifications
+      Tags:
+        - Key: ManagedBy
+          Value: control-tower-setup
+
+  SecurityNotificationsTopicPolicy:
+    Type: "AWS::SNS::TopicPolicy"
+    Properties:
+      Topics:
+        - !Ref SecurityNotificationsTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowSecurityServicesPublish
+            Effect: Allow
+            Principal:
+              Service:
+                - guardduty.amazonaws.com
+                - securityhub.amazonaws.com
+            Action: "sns:Publish"
+            Resource: !Ref SecurityNotificationsTopic
+
+  EmailSubscription:
+    Type: "AWS::SNS::Subscription"
+    Condition: HasEmail
+    Properties:
+      TopicArn: !Ref SecurityNotificationsTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  SecurityHubReadRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: !Ref CrossAccountRoleName
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${ManagementAccountId}:root"
+            Action: "sts:AssumeRole"
+            Condition:
+              Bool:
+                "aws:MultiFactorAuthPresent": "true"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+      Tags:
+        - Key: ManagedBy
+          Value: control-tower-setup
+
+Outputs:
+  TopicArn:
+    Description: Security notifications SNS topic ARN
+    Value: !Ref SecurityNotificationsTopic
+  CrossAccountRoleArn:
+    Description: Cross-account read role ARN
+    Value: !GetAtt SecurityHubReadRole.Arn

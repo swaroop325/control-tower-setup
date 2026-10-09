@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 2 - Baseline: a service-managed StackSet that creates an Amazon GuardDuty
+  detector in every account in the target OUs, across the chosen Regions. No
+  Lambda. Deploy in the management account (or GuardDuty delegated administrator).
+
+  PREREQUISITE: GuardDuty organization delegated-administrator must already be
+  set once from the management account (no native CFN resource for that step):
+    aws guardduty enable-organization-admin-account --admin-account-id <SECURITY_ACCT_ID>
+  Once delegated, these detectors are managed declaratively here.
+
+Parameters:
+  TargetOuIds:
+    Type: CommaDelimitedList
+    Description: OU IDs to deploy GuardDuty detectors into
+
+  GuardDutyRegions:
+    Type: CommaDelimitedList
+    Default: "us-east-1"
+    Description: Regions to enable GuardDuty detectors in
+
+  FindingPublishingFrequency:
+    Type: String
+    Default: FIFTEEN_MINUTES
+    AllowedValues:
+      - FIFTEEN_MINUTES
+      - ONE_HOUR
+      - SIX_HOURS
+    Description: How often GuardDuty exports findings
+
+Resources:
+  GuardDutyDetectorStackSet:
+    Type: "AWS::CloudFormation::StackSet"
+    Properties:
+      StackSetName: guardduty-detectors
+      Description: Enables a GuardDuty detector per account per Region
+      PermissionModel: SERVICE_MANAGED
+      AutoDeployment:
+        Enabled: true
+        RetainStacksOnAccountRemoval: false
+      CallAs: SELF
+      ManagedExecution:
+        Active: true
+      Parameters:
+        - ParameterKey: FindingPublishingFrequency
+          ParameterValue: !Ref FindingPublishingFrequency
+      StackInstancesGroup:
+        - DeploymentTargets:
+            OrganizationalUnitIds: !Ref TargetOuIds
+          Regions: !Ref GuardDutyRegions
+      OperationPreferences:
+        FailureTolerancePercentage: 10
+        MaxConcurrentPercentage: 50
+        RegionConcurrencyType: PARALLEL
+      TemplateBody: |
+        AWSTemplateFormatVersion: "2010-09-09"
+        Description: GuardDuty detector for a single account/Region
+        Parameters:
+          FindingPublishingFrequency:
+            Type: String
+        Resources:
+          Detector:
+            Type: "AWS::GuardDuty::Detector"
+            Properties:
+              Enable: true
+              FindingPublishingFrequency: !Ref FindingPublishingFrequency
+              Features:
+                - Name: S3_DATA_EVENTS
+                  Status: ENABLED
+                - Name: EKS_AUDIT_LOGS
+                  Status: ENABLED
+                - Name: EBS_MALWARE_PROTECTION
+                  Status: ENABLED
+                - Name: RDS_LOGIN_EVENTS
+                  Status: ENABLED
+                - Name: RUNTIME_MONITORING
+                  Status: ENABLED
+        Outputs:
+          DetectorId:
+            Value: !Ref Detector
+
+Outputs:
+  StackSetId:
+    Description: StackSet ID for GuardDuty detectors
+    Value: !Ref GuardDutyDetectorStackSet
