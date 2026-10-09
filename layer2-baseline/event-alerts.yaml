@@ -1,0 +1,97 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 2 - Baseline: forwards critical security events (root console sign-in, IAM
+  and security-group changes, CloudTrail / Config / GuardDuty being switched off)
+  from an account to the default event bus of the Audit account, where
+  security-account.yaml routes them to SNS. Rules are regional; deploy it in the
+  home Region AND us-east-1 (where global IAM and sign-in events land). Used as a
+  service-managed StackSet for member accounts and as a plain stack in the
+  management account (service-managed StackSets skip the management account).
+
+Parameters:
+  AuditAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+  AuditBusRegion:
+    Type: String
+    Description: Region of the Audit account event bus that receives the events
+
+Resources:
+  ForwardRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: !Sub "cts-forward-critical-events-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: "sts:AssumeRole"
+      Policies:
+        - PolicyName: put-events-to-audit-bus
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: "events:PutEvents"
+                Resource: !Sub "arn:${AWS::Partition}:events:${AuditBusRegion}:${AuditAccountId}:event-bus/default"
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  CriticalEventsRule:
+    Type: "AWS::Events::Rule"
+    Properties:
+      Name: forward-critical-security-events
+      Description: Forward critical security events to the Audit account
+      EventPattern:
+        "$or":
+          - source: ["aws.signin"]
+            detail-type: ["AWS Console Sign In via CloudTrail"]
+            detail:
+              userIdentity:
+                type: ["Root"]
+          - detail-type: ["AWS API Call via CloudTrail"]
+            detail:
+              eventSource: ["iam.amazonaws.com"]
+              eventName:
+                - CreateUser
+                - DeleteUser
+                - CreateAccessKey
+                - CreateLoginProfile
+                - UpdateLoginProfile
+                - AttachUserPolicy
+                - AttachRolePolicy
+                - AttachGroupPolicy
+                - PutUserPolicy
+                - PutRolePolicy
+                - PutGroupPolicy
+                - CreatePolicy
+                - CreatePolicyVersion
+                - DeleteAccountPasswordPolicy
+                - UpdateAssumeRolePolicy
+          - detail-type: ["AWS API Call via CloudTrail"]
+            detail:
+              eventSource: ["ec2.amazonaws.com"]
+              eventName:
+                - AuthorizeSecurityGroupIngress
+                - AuthorizeSecurityGroupEgress
+                - RevokeSecurityGroupIngress
+                - RevokeSecurityGroupEgress
+                - CreateSecurityGroup
+                - DeleteSecurityGroup
+          - detail-type: ["AWS API Call via CloudTrail"]
+            detail:
+              eventSource: ["cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com"]
+              eventName:
+                - StopLogging
+                - DeleteTrail
+                - UpdateTrail
+                - PutEventSelectors
+                - StopConfigurationRecorder
+                - DeleteConfigurationRecorder
+                - DeleteDetector
+      Targets:
+        - Id: audit-bus
+          Arn: !Sub "arn:${AWS::Partition}:events:${AuditBusRegion}:${AuditAccountId}:event-bus/default"
+          RoleArn: !GetAtt ForwardRole.Arn

@@ -1,0 +1,22 @@
+# Control Tower controls enabled on every target OU by scripts/deploy.sh.
+# Format: <control-catalog-id>|<alias>|<description>
+# IDs verified against `aws controlcatalog list-controls`. Add a line to enable more.
+# Controls already enabled on an OU (by anyone) are skipped.
+8ui9y3oace2513xarz8aqojl7|AWS-GR_RESTRICT_ROOT_USER_ACCESS_KEYS|Disallow creation of access keys for the root user
+24izmu4k16gv9tvd7sexnyrfy|AWS-GR_ROOT_ACCOUNT_MFA_ENABLED|Enable MFA for the root user
+7z1uzm6s8qk7ym7m0sm56cq0u|AWS-GR_IAM_USER_MFA_ENABLED|Disallow access to IAM users without MFA
+1fvktjhpo9wdpt3pjb2wsz7nt|AWS-GR_MFA_ENABLED_FOR_IAM_CONSOLE_ACCESS|Disallow console access to IAM users without MFA
+6rilu41n0gb9w6mxrkyewoer4|AWS-GR_RESTRICTED_SSH|Disallow internet connection via SSH
+df2ta5ytg2zatj1q7y5e09u32|AWS-GR_RESTRICTED_COMMON_PORTS|Disallow internet connection via RDP
+503uicglhjkokaajywfpt6ros|AWS-GR_ENCRYPTED_VOLUMES|Enable encryption for EBS volumes attached to EC2 instances
+e34kieahgkm0lggs5g0s412jt|AWS-GR_RDS_STORAGE_ENCRYPTED|Disallow RDS instances without storage encryption
+4jc77cq1lcr7g64xywwypykv8|AWS-GR_RDS_INSTANCE_PUBLIC_ACCESS_CHECK|Disallow public access to RDS instances
+1h4eyqyyonp19dlrreqf1i3w0|AWS-GR_RDS_SNAPSHOTS_PUBLIC_PROHIBITED|Disallow public access to RDS snapshots
+87qo8rsoettjrxjevmjqcw1tu|AWS-GR_EBS_SNAPSHOT_PUBLIC_RESTORABLE_CHECK|Detect publicly restorable EBS snapshots
+8sw3pbid15t9cbww8d2w2qwgf|AWS-GR_S3_BUCKET_PUBLIC_READ_PROHIBITED|Disallow public read access to S3 buckets
+9j9nwxj789d82sypnukhyyowy|AWS-GR_S3_BUCKET_PUBLIC_WRITE_PROHIBITED|Disallow public write access to S3 buckets
+6wmutsohbkwhfw6sf7cbt5e81|AWS-GR_S3_ACCOUNT_LEVEL_PUBLIC_ACCESS_BLOCKS_PERIODIC|Detect S3 account-level public access block disabled
+7mo7a2h2ebsq71l8k6uzr96ou|CT.S3.PV.5|Require encryption of data in transit for calls to Amazon S3 (preventive)
+e7pjiyz7qwijz4hvngvnsa61g|AWS-GR_S3_VERSIONING_ENABLED|Disallow S3 buckets that are not versioning enabled
+50z1ot237wl8u1lv5ufau6qqo|AWS-GR_SUBNET_AUTO_ASSIGN_PUBLIC_IP_DISABLED|Detect subnets that auto-assign public IPs
+4v7xtm83uvvyulk1wwpm4qm3s|AWS-GR_EC2_INSTANCE_NO_PUBLIC_IP|Detect EC2 instances with a public IPv4 address

@@ -62,7 +62,6 @@ The reference architecture has five numbered stages:
 | Control guardrails on OUs | `AWS::ControlTower::EnabledControl` | Yes (no Lambda) |
 | GuardDuty **detector** per account/Region | `AWS::GuardDuty::Detector` in a StackSet | Yes |
 | GuardDuty **org delegated-admin** to Security account | `guardduty:EnableOrganizationAdminAccount` | **No native resource** |
-| Workload stack (CloudFront/WAF/R53/ALB/EC2/RDS) | Plain CFN template per workload account | Yes |
 
 ---
 
@@ -87,12 +86,8 @@ The reference architecture has five numbered stages:
 - `guardduty-detector-stackset.yaml` — a StackSet that creates an
   `AWS::GuardDuty::Detector` across the chosen Regions in member accounts.
 
-### Layer 3 — Workload (`layer3-workload/`)
-- `application-stack.yaml` — the step-5 application: CloudFront + AWS WAF in
-  front of Route 53, an Application Load Balancer, an EC2 Auto Scaling group in
-  private subnets, and a Multi-AZ Amazon RDS instance. Parameterized for
-  VPC/subnets/domain/instance sizing so it can be deployed per workload account
-  or published as a Service Catalog product.
+> The sample workload layer (`layer3-workload/`) was removed. Workload accounts are
+> created by Account Factory / enrollment and inherit everything from the OU.
 
 ---
 
@@ -104,69 +99,10 @@ The reference architecture has five numbered stages:
 | `CreateOrganizationalUnits` | `false` | Create OUs, or reference existing ones |
 | per-control enable flags | varies | Enable/disable individual guardrails |
 | `GuardDutyRegions` | home Region | Regions to create GuardDuty detectors in |
-| workload feature flags (WAF, Multi-AZ, CloudFront) | `true` | Toggle app-stack features |
 
 ---
 
 ## 6. Deploy order
 
-1. **(One-time, manual)** Accept the AWS Organizations invite from the partner
-   org, if applicable (diagram step 1).
-2. **(Optional)** Create the Control Tower landing zone — console, or
-   `AWS::ControlTower::LandingZone`. Skip if Control Tower already exists.
-3. **Layer 1** — deploy OUs (if needed), then guardrails and policies.
-4. **(One-time, manual)** Delegate security services to the Security account
-   (see section 7). This has no native CFN resource.
-5. **Layer 2** — deploy the account-baseline StackSet, security-account stack,
-   and GuardDuty detector StackSet.
-6. **Layer 3** — deploy the workload application stack into each workload
-   account (directly, via StackSet, or as a Service Catalog product).
-
----
-
-## 7. One-time manual steps (no native CloudFormation resource)
-
-These are AWS gaps, not design choices. They are one-time, org-level actions and
-do **not** require a standing Lambda:
-
-1. **Organization invite/handshake** (diagram step 1) — accept the partner org
-   invitation. Console or `aws organizations accept-handshake`.
-
-2. **Security-service org delegated-administrator** to the Security/Audit
-   account. There is no native CFN resource for these delegations. Run once from
-   the management account, for example:
-   ```
-   aws guardduty enable-organization-admin-account --admin-account-id <SECURITY_ACCT_ID>
-   aws securityhub enable-organization-admin-account --admin-account-id <SECURITY_ACCT_ID>
-   aws macie2 enable-organization-admin-account --admin-account-id <SECURITY_ACCT_ID>
-   aws detective enable-organization-admin-account --account-id <SECURITY_ACCT_ID>
-   aws inspector2 enable-delegated-admin-account --delegated-admin-account-id <SECURITY_ACCT_ID>
-   aws fms associate-admin-account --admin-account <SECURITY_ACCT_ID>
-   ```
-   Note: Security Hub also has the native `AWS::SecurityHub::DelegatedAdmin`
-   resource, so that one delegation can optionally be done declaratively instead
-   of via the CLI.
-
-   After delegation, the per-account GuardDuty **detectors** are managed
-   declaratively by the Layer 2 StackSet.
-
----
-
-## 8. Why not a standing Lambda
-
-Earlier sample solutions (e.g. the SAM-based org-setup sample) wrap the
-delegation API calls in a Lambda custom resource. That works, but it is
-imperative: CloudFormation does not track the delegations as resources, so there
-is no drift detection and deleting the stack does not undo them. For a
-declarative-first design we instead do those few calls once, out of band, and
-keep everything else as native, drift-tracked CloudFormation.
-
----
-
-## 9. Prerequisites
-
-- An AWS Organization with all features enabled.
-- AWS Control Tower landing zone (or use the optional creation step).
-- AWS CLI v2 configured for the management account (and a deployment role if you
-  deploy cross-account).
-- cfn-lint (optional) for local template validation.
+Superseded by the README: `scripts/deploy.sh` runs layers 0 (foundation and landing zone),
+1 (governance) and 2 (baseline) in order, skipping anything that already exists.

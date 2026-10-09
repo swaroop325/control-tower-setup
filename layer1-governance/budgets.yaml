@@ -1,0 +1,164 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 1 - Governance: monthly cost budget with 50% / 80% / 100% email alerts
+  and an optional automatic "deny new spend" SCP attached to target OUs when the
+  budget is exceeded. Deploy in the management account, us-east-1 not required.
+
+Parameters:
+  MonthlyLimitUsd:
+    Type: Number
+    Default: 500
+    MinValue: 1
+  AlertEmail:
+    Type: String
+    Description: Email that receives the budget alerts
+  AnomalyThresholdUsd:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    Description: Email when a detected cost anomaly has at least this absolute impact in USD
+  EnableSpendDeny:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      At 100% of actual spend, attach a deny-new-spend SCP to TargetOuIds.
+      Default false - review the SCP below before turning this on.
+  TargetOuIds:
+    Type: CommaDelimitedList
+    Default: "ou-0000-00000000"
+    Description: OU IDs the spend-deny SCP is attached to (required when EnableSpendDeny is true)
+
+Conditions:
+  SpendDeny: !Equals [!Ref EnableSpendDeny, "true"]
+
+Resources:
+  MonthlyBudget:
+    Type: "AWS::Budgets::Budget"
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly-cost"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyLimitUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+
+  DenyNewSpendScp:
+    Type: "AWS::Organizations::Policy"
+    Condition: SpendDeny
+    Properties:
+      Name: deny-new-spend
+      Description: Applied automatically by AWS Budgets when the monthly budget is exceeded
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyNewCostlyResources
+            Effect: Deny
+            Action:
+              - "ec2:RunInstances"
+              - "ec2:CreateNatGateway"
+              - "ec2:AllocateAddress"
+              - "rds:CreateDBInstance"
+              - "rds:CreateDBCluster"
+              - "elasticloadbalancing:CreateLoadBalancer"
+              - "redshift:CreateCluster"
+              - "eks:CreateCluster"
+              - "es:CreateDomain"
+              - "elasticache:CreateCacheCluster"
+              - "elasticache:CreateReplicationGroup"
+            Resource: "*"
+
+  BudgetActionRole:
+    Type: "AWS::IAM::Role"
+    Condition: SpendDeny
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: budgets.amazonaws.com
+            Action: "sts:AssumeRole"
+      Policies:
+        - PolicyName: attach-spend-deny-scp
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - "organizations:AttachPolicy"
+                  - "organizations:DetachPolicy"
+                Resource: "*"
+
+  SpendDenyAction:
+    Type: "AWS::Budgets::BudgetsAction"
+    Condition: SpendDeny
+    Properties:
+      BudgetName: !Ref MonthlyBudget
+      NotificationType: ACTUAL
+      ActionType: APPLY_SCP_POLICY
+      ActionThreshold:
+        Type: PERCENTAGE
+        Value: 100
+      ApprovalModel: AUTOMATIC
+      ExecutionRoleArn: !GetAtt BudgetActionRole.Arn
+      Definition:
+        ScpActionDefinition:
+          PolicyId: !Ref DenyNewSpendScp
+          TargetIds: !Ref TargetOuIds
+      Subscribers:
+        - {Type: EMAIL, Address: !Ref AlertEmail}
+
+  CostAnomalyMonitor:
+    Type: "AWS::CE::AnomalyMonitor"
+    Properties:
+      MonitorName: !Sub "${AWS::StackName}-services"
+      MonitorType: DIMENSIONAL
+      MonitorDimension: SERVICE
+
+  CostAnomalySubscription:
+    Type: "AWS::CE::AnomalySubscription"
+    Properties:
+      SubscriptionName: !Sub "${AWS::StackName}-anomalies"
+      Frequency: DAILY
+      MonitorArnList:
+        - !Ref CostAnomalyMonitor
+      Subscribers:
+        - {Type: EMAIL, Address: !Ref AlertEmail}
+      ThresholdExpression: !Sub >-
+        {"Dimensions":{"Key":"ANOMALY_TOTAL_IMPACT_ABSOLUTE","MatchOptions":["GREATER_THAN_OR_EQUAL"],"Values":["${AnomalyThresholdUsd}"]}}
+
+Outputs:
+  BudgetName:
+    Value: !Ref MonthlyBudget

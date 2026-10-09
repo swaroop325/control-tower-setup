@@ -1,0 +1,162 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 0 - Foundation: everything AWS Control Tower needs BEFORE a landing zone
+  can be created through the API - a Security OU, the Log Archive and Audit
+  accounts, and the four Control Tower service roles. Deploy in the Organizations
+  management account. Skip (scripts/deploy.sh does) if a landing zone exists.
+
+Parameters:
+  RootId:
+    Type: String
+    AllowedPattern: "^r-[0-9a-z]{4,32}$"
+    Description: Organizations root ID (aws organizations list-roots)
+  SecurityOuName:
+    Type: String
+    Default: Security
+    Description: OU (directly under root) that holds the Log Archive and Audit accounts
+  LoggingAccountName:
+    Type: String
+    Default: Log Archive
+  LoggingAccountEmail:
+    Type: String
+    Description: Unique, never-used email for the Log Archive account
+  SecurityAccountName:
+    Type: String
+    Default: Audit
+  SecurityAccountEmail:
+    Type: String
+    Description: Unique, never-used email for the Audit account
+
+Resources:
+  SecurityOU:
+    Type: "AWS::Organizations::OrganizationalUnit"
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref SecurityOuName
+      ParentId: !Ref RootId
+
+  LoggingAccount:
+    Type: "AWS::Organizations::Account"
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AccountName: !Ref LoggingAccountName
+      Email: !Ref LoggingAccountEmail
+      ParentIds:
+        - !Ref SecurityOU
+
+  SecurityAccount:
+    Type: "AWS::Organizations::Account"
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AccountName: !Ref SecurityAccountName
+      Email: !Ref SecurityAccountEmail
+      ParentIds:
+        - !Ref SecurityOU
+
+  AWSControlTowerAdmin:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: AWSControlTowerAdmin
+      Path: /service-role/
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: controltower.amazonaws.com
+            Action: "sts:AssumeRole"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerServiceRolePolicy"
+
+  AWSControlTowerAdminPolicy:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: AWSControlTowerAdminPolicy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: "ec2:DescribeAvailabilityZones"
+            Resource: "*"
+      Roles:
+        - !Ref AWSControlTowerAdmin
+
+  AWSControlTowerCloudTrailRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: AWSControlTowerCloudTrailRole
+      Path: /service-role/
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: "sts:AssumeRole"
+
+  AWSControlTowerCloudTrailRolePolicy:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: AWSControlTowerCloudTrailRolePolicy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - "logs:CreateLogStream"
+              - "logs:PutLogEvents"
+            Resource: !Sub "arn:${AWS::Partition}:logs:*:*:log-group:aws-controltower/CloudTrailLogs:*"
+      Roles:
+        - !Ref AWSControlTowerCloudTrailRole
+
+  AWSControlTowerConfigAggregatorRoleForOrganizations:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: AWSControlTowerConfigAggregatorRoleForOrganizations
+      Path: /service-role/
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: config.amazonaws.com
+            Action: "sts:AssumeRole"
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSConfigRoleForOrganizations"
+
+  AWSControlTowerStackSetRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: AWSControlTowerStackSetRole
+      Path: /service-role/
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: "sts:AssumeRole"
+
+  AWSControlTowerStackSetRolePolicy:
+    Type: "AWS::IAM::Policy"
+    Properties:
+      PolicyName: AWSControlTowerStackSetRolePolicy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: "sts:AssumeRole"
+            Resource: !Sub "arn:${AWS::Partition}:iam::*:role/AWSControlTowerExecution"
+      Roles:
+        - !Ref AWSControlTowerStackSetRole
+
+Outputs:
+  SecurityOuId:
+    Value: !Ref SecurityOU
+  LogArchiveAccountId:
+    Value: !GetAtt LoggingAccount.AccountId
+  AuditAccountId:
+    Value: !GetAtt SecurityAccount.AccountId

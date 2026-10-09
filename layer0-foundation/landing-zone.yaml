@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 0 - Foundation: the AWS Control Tower landing zone itself (native
+  AWS::ControlTower::LandingZone, landing zone version 4.x manifest). Deploy in
+  the management account, in the HOME region, after prerequisites.yaml.
+  Creation takes roughly 30-60 minutes.
+
+Parameters:
+  LandingZoneVersion:
+    Type: String
+    Default: "4.0"
+    Description: Landing zone version (aws controltower list-landing-zones shows the current one)
+  GovernedRegions:
+    Type: CommaDelimitedList
+    Default: ap-southeast-1
+    Description: Regions to govern. The stack's own Region (the home Region) must be included.
+  LogArchiveAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+  AuditAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+  LogRetentionDays:
+    Type: Number
+    Default: 1095
+    MinValue: 1
+    Description: Retention for the CloudTrail/Config log buckets (1095 = 3 years)
+  AccessLogRetentionDays:
+    Type: Number
+    Default: 365
+    MinValue: 1
+  EnableAccessManagement:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: IAM Identity Center integration (creates the Control Tower groups and permission sets)
+  EnableBackup:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: AWS Backup integration (needs a backup admin and a central backup account)
+
+Conditions:
+  AccessManagement: !Equals [!Ref EnableAccessManagement, "true"]
+  Backup: !Equals [!Ref EnableBackup, "true"]
+
+Resources:
+  LandingZone:
+    Type: "AWS::ControlTower::LandingZone"
+    Properties:
+      Version: !Ref LandingZoneVersion
+      RemediationTypes:
+        - INHERITANCE_DRIFT
+      Manifest:
+        governedRegions: !Ref GovernedRegions
+        accessManagement:
+          enabled: !If [AccessManagement, true, false]
+        centralizedLogging:
+          accountId: !Ref LogArchiveAccountId
+          enabled: true
+          configurations:
+            loggingBucket:
+              retentionDays: !Ref LogRetentionDays
+            accessLoggingBucket:
+              retentionDays: !Ref AccessLogRetentionDays
+        config:
+          accountId: !Ref AuditAccountId
+          enabled: true
+          configurations:
+            loggingBucket:
+              retentionDays: !Ref LogRetentionDays
+            accessLoggingBucket:
+              retentionDays: !Ref AccessLogRetentionDays
+        securityRoles:
+          accountId: !Ref AuditAccountId
+          enabled: true
+        backup:
+          enabled: !If [Backup, true, false]
+      Tags:
+        - Key: ManagedBy
+          Value: control-tower-setup
+
+Outputs:
+  LandingZoneArn:
+    Value: !Ref LandingZone

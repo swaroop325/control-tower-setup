@@ -15,6 +15,17 @@ Parameters:
     Default: ""
     Description: Optional email to subscribe to the security SNS topic (leave blank to skip)
 
+  OrgId:
+    Type: String
+    Default: ""
+    Description: Organization ID (o-xxxx). When set, member accounts may forward security events to this account's event bus.
+
+  EnableAccessAnalyzer:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Organization-wide IAM Access Analyzer (external access findings, free). Needs this account as delegated administrator.
+
   CrossAccountRoleName:
     Type: String
     Default: SecurityHubReadRole
@@ -22,6 +33,8 @@ Parameters:
 
 Conditions:
   HasEmail: !Not [!Equals [!Ref NotificationEmail, ""]]
+  HasOrg: !Not [!Equals [!Ref OrgId, ""]]
+  UseAccessAnalyzer: !Equals [!Ref EnableAccessAnalyzer, "true"]
 
 Resources:
   SecurityNotificationsTopic:
@@ -47,6 +60,7 @@ Resources:
               Service:
                 - guardduty.amazonaws.com
                 - securityhub.amazonaws.com
+                - events.amazonaws.com
             Action: "sns:Publish"
             Resource: !Ref SecurityNotificationsTopic
 
@@ -57,6 +71,132 @@ Resources:
       TopicArn: !Ref SecurityNotificationsTopic
       Protocol: email
       Endpoint: !Ref NotificationEmail
+
+  GuardDutyFindingsRule:
+    Type: "AWS::Events::Rule"
+    Properties:
+      Name: guardduty-high-severity-findings
+      Description: Route GuardDuty findings of severity 7 or higher to the security topic
+      EventPattern:
+        source: ["aws.guardduty"]
+        detail-type: ["GuardDuty Finding"]
+        detail:
+          severity: [{numeric: [">=", 7]}]
+      Targets:
+        - Id: security-topic
+          Arn: !Ref SecurityNotificationsTopic
+
+  SecurityHubFindingsRule:
+    Type: "AWS::Events::Rule"
+    Properties:
+      Name: securityhub-critical-high-findings
+      Description: Route CRITICAL/HIGH new Security Hub findings to the security topic
+      EventPattern:
+        source: ["aws.securityhub"]
+        detail-type: ["Security Hub Findings - Imported"]
+        detail:
+          findings:
+            Severity:
+              Label: ["CRITICAL", "HIGH"]
+            Workflow:
+              Status: ["NEW"]
+      Targets:
+        - Id: security-topic
+          Arn: !Ref SecurityNotificationsTopic
+
+  ConfigNonCompliantRule:
+    Type: "AWS::Events::Rule"
+    Properties:
+      Name: config-noncompliant-changes
+      Description: Route AWS Config rule compliance changes to NON_COMPLIANT to the security topic
+      EventPattern:
+        source: ["aws.config"]
+        detail-type: ["Config Rules Compliance Change"]
+        detail:
+          newEvaluationResult:
+            complianceType: ["NON_COMPLIANT"]
+      Targets:
+        - Id: security-topic
+          Arn: !Ref SecurityNotificationsTopic
+
+  OrgEventBusPolicy:
+    Type: "AWS::Events::EventBusPolicy"
+    Condition: HasOrg
+    Properties:
+      StatementId: AllowOrgMembersPutEvents
+      Statement:
+        Effect: Allow
+        Principal: "*"
+        Action: "events:PutEvents"
+        Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default"
+        Condition:
+          StringEquals:
+            "aws:PrincipalOrgID": !Ref OrgId
+
+  ForwardedCriticalEventsRule:
+    Type: "AWS::Events::Rule"
+    Properties:
+      Name: forwarded-critical-events
+      Description: Critical events forwarded from member accounts (root sign-in, IAM / security group changes, logging disabled)
+      EventPattern:
+        "$or":
+          - source: ["aws.signin"]
+            detail-type: ["AWS Console Sign In via CloudTrail"]
+            detail:
+              userIdentity:
+                type: ["Root"]
+          - detail-type: ["AWS API Call via CloudTrail"]
+            detail:
+              eventSource: ["iam.amazonaws.com"]
+              eventName:
+                - CreateUser
+                - DeleteUser
+                - CreateAccessKey
+                - CreateLoginProfile
+                - UpdateLoginProfile
+                - AttachUserPolicy
+                - AttachRolePolicy
+                - AttachGroupPolicy
+                - PutUserPolicy
+                - PutRolePolicy
+                - PutGroupPolicy
+                - CreatePolicy
+                - CreatePolicyVersion
+                - DeleteAccountPasswordPolicy
+                - UpdateAssumeRolePolicy
+          - detail-type: ["AWS API Call via CloudTrail"]
+            detail:
+              eventSource: ["ec2.amazonaws.com"]
+              eventName:
+                - AuthorizeSecurityGroupIngress
+                - AuthorizeSecurityGroupEgress
+                - RevokeSecurityGroupIngress
+                - RevokeSecurityGroupEgress
+                - CreateSecurityGroup
+                - DeleteSecurityGroup
+          - detail-type: ["AWS API Call via CloudTrail"]
+            detail:
+              eventSource: ["cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com"]
+              eventName:
+                - StopLogging
+                - DeleteTrail
+                - UpdateTrail
+                - PutEventSelectors
+                - StopConfigurationRecorder
+                - DeleteConfigurationRecorder
+                - DeleteDetector
+      Targets:
+        - Id: security-topic
+          Arn: !Ref SecurityNotificationsTopic
+
+  OrgAccessAnalyzer:
+    Type: "AWS::AccessAnalyzer::Analyzer"
+    Condition: UseAccessAnalyzer
+    Properties:
+      AnalyzerName: org-external-access
+      Type: ORGANIZATION
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
 
   SecurityHubReadRole:
     Type: "AWS::IAM::Role"

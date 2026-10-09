@@ -1,50 +1,50 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Layer 1 - Governance: AWS Organizations preventive policies (SCP + RCP) created
-  and attached to target OUs via native AWS::Organizations::Policy. No Lambda.
-  Deploy in the Organizations management account.
+  Layer 1 - Governance: AWS Organizations policies - SCPs (deny root, protect
+  org membership and security services), an RCP (org identity perimeter) and a
+  tag policy (Environment/Owner/CostCenter/Project) - created and attached to the
+  target OUs via native AWS::Organizations::Policy. No Lambda. Each policy has a
+  Create toggle so scripts/deploy.sh can skip ones that already exist. Deploy in
+  the Organizations management account.
 
-# ---------------------------------------------------------------------------
-# NOTE
-# ---------------------------------------------------------------------------
 # CloudFormation cannot read the sibling .json files at deploy time, so the
 # policy documents are inlined here. The .json files in this folder are the
 # human-readable source of truth; keep them in sync with the Content below.
-#
-# Policy types must be enabled on the organization root before use:
-#   aws organizations enable-policy-type --root-id <ROOT_ID> --policy-type SERVICE_CONTROL_POLICY
-#   aws organizations enable-policy-type --root-id <ROOT_ID> --policy-type RESOURCE_CONTROL_POLICY
-# ---------------------------------------------------------------------------
+# scripts/deploy.sh enables the SCP / RCP / TAG_POLICY policy types on the root.
 
 Parameters:
   OrgId:
     Type: String
     Description: Organization ID (o-xxxx), used in the RCP org-perimeter condition
     AllowedPattern: "^o-[0-9a-z]{10,32}$"
-
-  TargetOuId:
-    Type: String
-    Description: OU ID to attach the policies to (e.g. ou-1111-11111111)
-
-  AttachScp:
-    Type: String
-    Default: "true"
-    AllowedValues: ["true", "false"]
-    Description: Attach the deny-root SCP to the target OU
-
+  TargetOuIds:
+    Type: CommaDelimitedList
+    Description: OU IDs the policies are attached to (e.g. Workloads, Sandbox, Infrastructure)
   AttachRcp:
     Type: String
     Default: "false"
     AllowedValues: ["true", "false"]
-    Description: Attach the org-perimeter RCP to the target OU
+    Description: Attach the org-perimeter RCP (can break legitimate cross-org S3 access, review first)
+  CreateDenyRoot: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
+  CreateProtectOrg: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
+  CreateRcp: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
+  CreateTagPolicy: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
+  CreateBilling: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
+  CreateEc2Declarative: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
 
 Conditions:
-  DoAttachScp: !Equals [!Ref AttachScp, "true"]
+  DoDenyRoot: !Equals [!Ref CreateDenyRoot, "true"]
+  DoProtectOrg: !Equals [!Ref CreateProtectOrg, "true"]
+  DoRcp: !Equals [!Ref CreateRcp, "true"]
+  DoTagPolicy: !Equals [!Ref CreateTagPolicy, "true"]
+  DoBilling: !Equals [!Ref CreateBilling, "true"]
+  DoEc2Declarative: !Equals [!Ref CreateEc2Declarative, "true"]
   DoAttachRcp: !Equals [!Ref AttachRcp, "true"]
 
 Resources:
   DenyRootScp:
     Type: "AWS::Organizations::Policy"
+    Condition: DoDenyRoot
     Properties:
       Name: deny-root-user-actions
       Description: Denies all actions performed by the account root user
@@ -59,16 +59,48 @@ Resources:
             Condition:
               StringLike:
                 "aws:PrincipalArn": "arn:aws:iam::*:root"
-      TargetIds: !If
-        - DoAttachScp
-        - [!Ref TargetOuId]
-        - !Ref "AWS::NoValue"
+      TargetIds: !Ref TargetOuIds
       Tags:
-        - Key: ManagedBy
-          Value: control-tower-setup
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  ProtectOrgScp:
+    Type: "AWS::Organizations::Policy"
+    Condition: DoProtectOrg
+    Properties:
+      Name: protect-org-and-security-services
+      Description: Blocks leaving the org and disabling GuardDuty / Security Hub, except for Control Tower
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyLeaveOrganization
+            Effect: Deny
+            Action: "organizations:LeaveOrganization"
+            Resource: "*"
+          - Sid: DenyDisablingSecurityServices
+            Effect: Deny
+            Action:
+              - "guardduty:DeleteDetector"
+              - "guardduty:DisassociateFromMasterAccount"
+              - "guardduty:DisassociateFromAdministratorAccount"
+              - "guardduty:UpdateDetector"
+              - "guardduty:StopMonitoringMembers"
+              - "securityhub:DisableSecurityHub"
+              - "securityhub:DisassociateFromAdministratorAccount"
+              - "securityhub:DisassociateFromMasterAccount"
+            Resource: "*"
+            Condition:
+              ArnNotLike:
+                "aws:PrincipalArn":
+                  - "arn:aws:iam::*:role/AWSControlTowerExecution"
+                  - "arn:aws:iam::*:role/aws-service-role/*"
+      TargetIds: !Ref TargetOuIds
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
 
   EnforceOrgRcp:
     Type: "AWS::Organizations::Policy"
+    Condition: DoRcp
     Properties:
       Name: enforce-org-identity-perimeter
       Description: Denies cross-org access to S3 and AssumeRole (identity perimeter)
@@ -90,16 +122,90 @@ Resources:
                 "aws:PrincipalIsAWSService": "false"
       TargetIds: !If
         - DoAttachRcp
-        - [!Ref TargetOuId]
+        - !Ref TargetOuIds
         - !Ref "AWS::NoValue"
       Tags:
-        - Key: ManagedBy
-          Value: control-tower-setup
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  RequiredTagsPolicy:
+    Type: "AWS::Organizations::Policy"
+    Condition: DoTagPolicy
+    Properties:
+      Name: standard-tags
+      Description: Standard tag keys (Environment, Owner, CostCenter, Project)
+      Type: TAG_POLICY
+      Content:
+        tags:
+          Environment:
+            tag_key:
+              "@@assign": Environment
+          Owner:
+            tag_key:
+              "@@assign": Owner
+          CostCenter:
+            tag_key:
+              "@@assign": CostCenter
+          Project:
+            tag_key:
+              "@@assign": Project
+          DataClassification:
+            tag_key:
+              "@@assign": DataClassification
+      TargetIds: !Ref TargetOuIds
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  ProtectBillingScp:
+    Type: "AWS::Organizations::Policy"
+    Condition: DoBilling
+    Properties:
+      Name: protect-billing-settings
+      Description: Member accounts cannot change billing, account settings or payment methods
+      Type: SERVICE_CONTROL_POLICY
+      Content:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyBillingChanges
+            Effect: Deny
+            Action:
+              - "aws-portal:ModifyBilling"
+              - "aws-portal:ModifyAccount"
+              - "aws-portal:ModifyPaymentMethods"
+            Resource: "*"
+      TargetIds: !Ref TargetOuIds
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  Ec2DeclarativePolicy:
+    Type: "AWS::Organizations::Policy"
+    Condition: DoEc2Declarative
+    Properties:
+      Name: ec2-baseline
+      Description: Enforced account-level EC2 settings - IMDSv2 only, no serial console, no public AMI/snapshot sharing
+      Type: DECLARATIVE_POLICY_EC2
+      Content:
+        ec2_attributes:
+          instance_metadata_defaults:
+            http_tokens:
+              "@@assign": required
+            http_tokens_enforced:
+              "@@assign": enabled
+            http_put_response_hop_limit:
+              "@@assign": "2"
+          serial_console_access:
+            status:
+              "@@assign": disabled
+          image_block_public_access:
+            state:
+              "@@assign": block_new_sharing
+          snapshot_block_public_access:
+            state:
+              "@@assign": block_all_sharing
+      TargetIds: !Ref TargetOuIds
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
 
 Outputs:
-  ScpId:
-    Description: Deny-root SCP ID
-    Value: !Ref DenyRootScp
-  RcpId:
-    Description: Org-perimeter RCP ID
-    Value: !Ref EnforceOrgRcp
+  PoliciesManaged:
+    Description: Marker so the stack always has an output
+    Value: "true"
