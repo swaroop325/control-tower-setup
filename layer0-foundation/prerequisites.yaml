@@ -14,6 +14,15 @@ Parameters:
     Type: String
     Default: Security
     Description: OU (directly under root) that holds the Log Archive and Audit accounts
+  ExistingSecurityOuId:
+    Type: String
+    Default: ""
+    Description: ID of an existing OU to hold the Log Archive and Audit accounts (blank = create SecurityOuName)
+  CreateRoles:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Create the four Control Tower service roles (false when they already exist with the documented definition)
   LoggingAccountName:
     Type: String
     Default: Log Archive
@@ -27,9 +36,14 @@ Parameters:
     Type: String
     Description: Unique, never-used email for the Audit account
 
+Conditions:
+  MakeOu: !Equals [!Ref ExistingSecurityOuId, ""]
+  MakeRoles: !Equals [!Ref CreateRoles, "true"]
+
 Resources:
   SecurityOU:
     Type: "AWS::Organizations::OrganizationalUnit"
+    Condition: MakeOu
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
@@ -44,7 +58,7 @@ Resources:
       AccountName: !Ref LoggingAccountName
       Email: !Ref LoggingAccountEmail
       ParentIds:
-        - !Ref SecurityOU
+        - !If [MakeOu, !Ref SecurityOU, !Ref ExistingSecurityOuId]
 
   SecurityAccount:
     Type: "AWS::Organizations::Account"
@@ -54,9 +68,10 @@ Resources:
       AccountName: !Ref SecurityAccountName
       Email: !Ref SecurityAccountEmail
       ParentIds:
-        - !Ref SecurityOU
+        - !If [MakeOu, !Ref SecurityOU, !Ref ExistingSecurityOuId]
 
   AWSControlTowerAdmin:
+    Condition: MakeRoles
     Type: "AWS::IAM::Role"
     Properties:
       RoleName: AWSControlTowerAdmin
@@ -72,6 +87,7 @@ Resources:
         - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerServiceRolePolicy"
 
   AWSControlTowerAdminPolicy:
+    Condition: MakeRoles
     Type: "AWS::IAM::Policy"
     Properties:
       PolicyName: AWSControlTowerAdminPolicy
@@ -85,6 +101,7 @@ Resources:
         - !Ref AWSControlTowerAdmin
 
   AWSControlTowerCloudTrailRole:
+    Condition: MakeRoles
     Type: "AWS::IAM::Role"
     Properties:
       RoleName: AWSControlTowerCloudTrailRole
@@ -98,6 +115,7 @@ Resources:
             Action: "sts:AssumeRole"
 
   AWSControlTowerCloudTrailRolePolicy:
+    Condition: MakeRoles
     Type: "AWS::IAM::Policy"
     Properties:
       PolicyName: AWSControlTowerCloudTrailRolePolicy
@@ -113,6 +131,7 @@ Resources:
         - !Ref AWSControlTowerCloudTrailRole
 
   AWSControlTowerConfigAggregatorRoleForOrganizations:
+    Condition: MakeRoles
     Type: "AWS::IAM::Role"
     Properties:
       RoleName: AWSControlTowerConfigAggregatorRoleForOrganizations
@@ -128,6 +147,7 @@ Resources:
         - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSConfigRoleForOrganizations"
 
   AWSControlTowerStackSetRole:
+    Condition: MakeRoles
     Type: "AWS::IAM::Role"
     Properties:
       RoleName: AWSControlTowerStackSetRole
@@ -141,6 +161,7 @@ Resources:
             Action: "sts:AssumeRole"
 
   AWSControlTowerStackSetRolePolicy:
+    Condition: MakeRoles
     Type: "AWS::IAM::Policy"
     Properties:
       PolicyName: AWSControlTowerStackSetRolePolicy
@@ -155,7 +176,7 @@ Resources:
 
 Outputs:
   SecurityOuId:
-    Value: !Ref SecurityOU
+    Value: !If [MakeOu, !Ref SecurityOU, !Ref ExistingSecurityOuId]
   LogArchiveAccountId:
     Value: !GetAtt LoggingAccount.AccountId
   AuditAccountId:

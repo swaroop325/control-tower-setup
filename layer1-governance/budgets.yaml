@@ -110,6 +110,11 @@ Resources:
             Principal:
               Service: budgets.amazonaws.com
             Action: "sts:AssumeRole"
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref "AWS::AccountId"
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/*"
       Policies:
         - PolicyName: attach-spend-deny-scp
           PolicyDocument:
@@ -119,7 +124,10 @@ Resources:
                 Action:
                   - "organizations:AttachPolicy"
                   - "organizations:DetachPolicy"
-                Resource: "*"
+                Resource:
+                  # only the spend-deny SCP, and only onto OUs
+                  - !Sub "arn:${AWS::Partition}:organizations::${AWS::AccountId}:policy/o-*/service_control_policy/${DenyNewSpendScp}"
+                  - !Sub "arn:${AWS::Partition}:organizations::${AWS::AccountId}:ou/o-*/ou-*"
 
   SpendDenyAction:
     Type: "AWS::Budgets::BudgetsAction"

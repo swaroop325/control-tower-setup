@@ -29,24 +29,31 @@ phase0() {
   if [[ -n "$(lz_arn)" ]]; then
     skip "Control Tower landing zone already exists ($(lz_arn))"
   else
-    local lg au need_stack=false n=0 r
+    local lg au n=0 r sec_ou create_roles
     lg="$(account_id_by_name "$LOG_ARCHIVE_ACCOUNT_NAME")"; au="$(account_id_by_name "$AUDIT_ACCOUNT_NAME")"
     for r in AWSControlTowerAdmin AWSControlTowerCloudTrailRole AWSControlTowerStackSetRole AWSControlTowerConfigAggregatorRoleForOrganizations; do
       role_exists "$r" && n=$((n+1))
     done
-    if stack_exists ct-prerequisites || [[ -z "$lg" || -z "$au" || $n -lt 4 ]]; then need_stack=true; fi
-    if [[ "$need_stack" == true ]]; then
-      if ! stack_exists ct-prerequisites && { [[ -n "$lg$au" ]] || [[ $n -gt 0 ]]; }; then
-        die "Some prerequisites exist (accounts '$lg' '$au', $n/4 roles) but not all. Create the rest manually or fix names via LOG_ARCHIVE_ACCOUNT_NAME / AUDIT_ACCOUNT_NAME."
-      fi
+    [[ $n -eq 0 || $n -eq 4 ]] || die "Only $n of the 4 Control Tower roles exist. Create or remove them so all four are consistent."
+    [[ -z "$lg" && -z "$au" ]] || [[ -n "$lg" && -n "$au" ]] || die "Only one of the Log Archive ('$lg') / Audit ('$au') accounts exists."
+    if [[ -z "$lg" ]] || stack_exists ct-prerequisites; then
       need LOG_ARCHIVE_EMAIL AUDIT_EMAIL
+      if stack_exists ct-prerequisites; then   # re-run: keep whatever the stack was created with
+        create_roles="$(aws cloudformation describe-stacks --stack-name ct-prerequisites --query "Stacks[0].Parameters[?ParameterKey=='CreateRoles'].ParameterValue" --output text)"
+        sec_ou="$(aws cloudformation describe-stacks --stack-name ct-prerequisites --query "Stacks[0].Parameters[?ParameterKey=='ExistingSecurityOuId'].ParameterValue" --output text | sed 's/^None$//')"
+      else
+        if [[ $n -eq 0 ]]; then create_roles=true; else create_roles=false; skip "Control Tower service roles already exist (reused)"; fi
+        sec_ou="$(ou_id "$SECURITY_OU_NAME" "$ROOT_ID")"
+        [[ -z "$sec_ou" ]] || skip "reusing existing OU '$SECURITY_OU_NAME' ($sec_ou)"
+      fi
       cfn_deploy ct-prerequisites layer0-foundation/prerequisites.yaml --capabilities CAPABILITY_NAMED_IAM \
-        --parameter-overrides RootId="$ROOT_ID" SecurityOuName="$SECURITY_OU_NAME" \
+        --parameter-overrides RootId="$ROOT_ID" SecurityOuName="$SECURITY_OU_NAME" ExistingSecurityOuId="$sec_ou" \
+          CreateRoles="$create_roles" \
           LoggingAccountName="$LOG_ARCHIVE_ACCOUNT_NAME" LoggingAccountEmail="$LOG_ARCHIVE_EMAIL" \
           SecurityAccountName="$AUDIT_ACCOUNT_NAME" SecurityAccountEmail="$AUDIT_EMAIL"
       lg="$(stack_output ct-prerequisites LogArchiveAccountId)"; au="$(stack_output ct-prerequisites AuditAccountId)"
     else
-      skip "Log Archive ($lg), Audit ($au) and the four Control Tower roles already exist"
+      skip "Log Archive ($lg), Audit ($au) and the Control Tower roles already exist"
     fi
     cfn_deploy "$LZ_STACK" layer0-foundation/landing-zone.yaml \
       --parameter-overrides LogArchiveAccountId="$lg" AuditAccountId="$au" \
