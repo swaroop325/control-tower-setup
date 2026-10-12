@@ -17,6 +17,12 @@ Parameters:
     Default: 50
     MinValue: 1
     Description: Email when a detected cost anomaly has at least this absolute impact in USD
+  ExistingAnomalyMonitorArn:
+    Type: String
+    Default: ""
+    Description: >-
+      An account allows only one SERVICE-dimension cost anomaly monitor. When one already exists,
+      pass its ARN and this stack reuses it instead of creating another.
   EnableSpendDeny:
     Type: String
     Default: "false"
@@ -31,6 +37,7 @@ Parameters:
 
 Conditions:
   SpendDeny: !Equals [!Ref EnableSpendDeny, "true"]
+  MakeAnomalyMonitor: !Equals [!Ref ExistingAnomalyMonitorArn, ""]
 
 Resources:
   MonthlyBudget:
@@ -150,6 +157,7 @@ Resources:
 
   CostAnomalyMonitor:
     Type: "AWS::CE::AnomalyMonitor"
+    Condition: MakeAnomalyMonitor
     Properties:
       MonitorName: !Sub "${AWS::StackName}-services"
       MonitorType: DIMENSIONAL
@@ -161,7 +169,7 @@ Resources:
       SubscriptionName: !Sub "${AWS::StackName}-anomalies"
       Frequency: DAILY
       MonitorArnList:
-        - !Ref CostAnomalyMonitor
+        - !If [MakeAnomalyMonitor, !Ref CostAnomalyMonitor, !Ref ExistingAnomalyMonitorArn]
       Subscribers:
         - {Type: EMAIL, Address: !Ref AlertEmail}
       ThresholdExpression: !Sub >-

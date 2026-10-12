@@ -36,3 +36,9 @@ need() { local v; for v in "$@"; do [[ -n "${!v:-}" ]] || die "Missing required 
 # csv_unique "a,b,a" -> "a,b"          csv_to_json_list "a,b" -> ["a","b"]
 csv_unique()       { echo "$1" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -; }
 csv_to_json_list() { echo "$1" | tr ',' '\n' | sed '/^$/d' | sort -u | awk 'BEGIN{printf "["} {printf "%s\"%s\"", (NR>1?",":""), $0} END{printf "]"}'; }
+
+# first_value: first non-empty, non-"None" line of stdin ("" if none).
+# Why: the AWS CLI applies --query to each result PAGE separately, so a "... | [0]" query on a
+# paginated list returns one line per page (e.g. "None", "<value>", "None"). Always pipe such
+# results through this instead of trusting a single value.
+first_value() { local v; v="$(grep -v -e '^None$' -e '^$' | head -n1)" || true; printf '%s' "$v"; }

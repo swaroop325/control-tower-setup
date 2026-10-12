@@ -48,5 +48,13 @@ cfn_delete() {
 # stack_param <stack> <ParameterKey>: the value the stack was last deployed with ("" if none).
 stack_param() {
   aws cloudformation describe-stacks --stack-name "$1" \
-    --query "Stacks[0].Parameters[?ParameterKey=='$2'].ParameterValue" --output text | sed 's/^None$//'
+    --query "Stacks[0].Parameters[?ParameterKey=='$2'].ParameterValue" --output text | first_value
+}
+
+# stack_has_resource <stack> <LogicalId>: true if the stack currently owns that resource.
+stack_has_resource() {
+  local st
+  st="$(aws cloudformation describe-stack-resource --stack-name "$1" --logical-resource-id "$2" \
+        --query 'StackResourceDetail.ResourceStatus' --output text 2>/dev/null || true)"
+  [[ -n "$st" && "$st" != "DELETE_COMPLETE" ]]
 }

@@ -198,6 +198,11 @@ Resources:
               "@@assign": enabled
             http_put_response_hop_limit:
               "@@assign": "2"
+            # Organizations rejects this block unless all four base fields are present.
+            http_endpoint:
+              "@@assign": enabled
+            instance_metadata_tags:
+              "@@assign": no_preference
           serial_console_access:
             status:
               "@@assign": disabled

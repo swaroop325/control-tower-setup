@@ -7,16 +7,16 @@ org_present() { aws organizations describe-organization >/dev/null 2>&1; }
 root_id()     { aws organizations list-roots --query 'Roots[0].Id' --output text; }
 ou_id() {  # ou_id <name> <parent-id>
   aws organizations list-organizational-units-for-parent --parent-id "$2" \
-    --query "OrganizationalUnits[?Name=='$1'].Id | [0]" --output text | sed 's/^None$//'
+    --query "OrganizationalUnits[?Name=='$1'].Id | [0]" --output text | first_value
 }
 account_id_by_name() {
-  aws organizations list-accounts --query "Accounts[?Name=='$1' && Status=='ACTIVE'].Id | [0]" --output text | sed 's/^None$//'
+  aws organizations list-accounts --query "Accounts[?Name=='$1' && Status=='ACTIVE'].Id | [0]" --output text | first_value
 }
 policy_exists() {  # policy_exists <name> <TYPE>
-  [[ -n "$(aws organizations list-policies --filter "$2" --query "Policies[?Name=='$1'].Id | [0]" --output text | sed 's/^None$//')" ]]
+  [[ -n "$(aws organizations list-policies --filter "$2" --query "Policies[?Name=='$1'].Id | [0]" --output text | first_value)" ]]
 }
 role_exists() { aws iam get-role --role-name "$1" >/dev/null 2>&1; }
-lz_arn() { aws controltower list-landing-zones --query 'landingZones[0].arn' --output text 2>/dev/null | sed 's/^None$//'; }
+lz_arn() { aws controltower list-landing-zones --query 'landingZones[0].arn' --output text 2>/dev/null | first_value; }
 
 # --- cross-account access --------------------------------------------------
 # Runs the rest of the current shell as <role> in <account>. Use in a subshell:
@@ -46,8 +46,8 @@ target_ou_ids() {
 ensure_cloudtrail_role_policy() {
   local pol cur
   pol="$(aws iam list-attached-role-policies --role-name AWSControlTowerCloudTrailRole \
-         --query 'AttachedPolicies[?PolicyName==`AWSControlTowerCloudTrailRolePolicy`].PolicyArn | [0]' --output text | sed 's/^None$//')"
-  if [[ -z "$pol" ]]; then pol="$(aws iam list-role-policies --role-name AWSControlTowerCloudTrailRole --query 'PolicyNames[0]' --output text | sed 's/^None$//')"; [[ -z "$pol" ]] || warn "CloudTrail role uses an inline policy ($pol); check it allows aws-controltower/CloudTrailLogs*"; return 0; fi
+         --query 'AttachedPolicies[?PolicyName==`AWSControlTowerCloudTrailRolePolicy`].PolicyArn | [0]' --output text | first_value)"
+  if [[ -z "$pol" ]]; then pol="$(aws iam list-role-policies --role-name AWSControlTowerCloudTrailRole --query 'PolicyNames[0]' --output text | first_value)"; [[ -z "$pol" ]] || warn "CloudTrail role uses an inline policy ($pol); check it allows aws-controltower/CloudTrailLogs*"; return 0; fi
   cur="$(aws iam get-policy-version --policy-arn "$pol" \
          --version-id "$(aws iam get-policy --policy-arn "$pol" --query Policy.DefaultVersionId --output text)" \
          --query PolicyVersion.Document --output json | tr -d '[:space:]')"

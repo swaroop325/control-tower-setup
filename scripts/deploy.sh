@@ -82,15 +82,20 @@ phase0() {
 # ------------------------------------------------------------------ layer 1
 phase1() {
   require_org
-  local infra sand work prod uat have_stack=false ci cs cw cp cu
-  stack_exists "$STACK_OUS" && have_stack=true
+  local infra sand work prod uat ci cs cw cp cu n cid
   infra="$(ou_id "$OU_INFRASTRUCTURE_NAME" "$ROOT_ID")"; sand="$(ou_id "$OU_SANDBOX_NAME" "$ROOT_ID")"
   work="$(ou_id "$OU_WORKLOADS_NAME" "$ROOT_ID")"
   prod=""; uat=""
   [[ -z "$work" ]] || { prod="$(ou_id "$OU_PROD_NAME" "$work")"; uat="$(ou_id "$OU_UAT_NAME" "$work")"; }
-  # An OU is created only if it is missing, or if our own stack already owns it (so updates don't delete it).
-  flag() { if [[ "$have_stack" == true || -z "$1" ]]; then echo true; else echo false; fi; }
-  ci="$(flag "$infra")"; cs="$(flag "$sand")"; cw="$(flag "$work")"; cp="$(flag "$prod")"; cu="$(flag "$uat")"
+  # Create an OU only if it is missing, or if our own stack already owns it (so an update keeps it).
+  # An OU that exists but was made elsewhere is left alone, even when the stack exists.
+  flag() {  # flag <existing-ou-id> <LogicalId>
+    if [[ -z "$1" ]]; then echo true
+    elif stack_exists "$STACK_OUS" && stack_has_resource "$STACK_OUS" "$2"; then echo true
+    else echo false; fi
+  }
+  ci="$(flag "$infra" InfrastructureOU)"; cs="$(flag "$sand" SandboxOU)"; cw="$(flag "$work" WorkloadsOU)"
+  cp="$(flag "$prod" ProdOU)"; cu="$(flag "$uat" UatOU)"
   if [[ "$ci$cs$cw$cp$cu" == *true* ]]; then
     cfn_deploy "$STACK_OUS" layer1-governance/organizational-units.yaml --parameter-overrides RootId="$ROOT_ID" \
       InfrastructureOuName="$OU_INFRASTRUCTURE_NAME" SandboxOuName="$OU_SANDBOX_NAME" WorkloadsOuName="$OU_WORKLOADS_NAME" \
@@ -102,10 +107,21 @@ phase1() {
   fi
   local targets; targets="$(target_ou_ids "$ROOT_ID")"
 
+  # Child OUs (Prod, UAT) inherit controls from Workloads but must be registered themselves
+  # before accounts can be enrolled into them.
+  if [[ "$ENABLE_CONTROLS" == "true" ]]; then
+    work="$(ou_id "$OU_WORKLOADS_NAME" "$ROOT_ID")"
+    for n in "$OU_PROD_NAME" "$OU_UAT_NAME"; do
+      cid="$(ou_id "$n" "$work")"; [[ -z "$cid" ]] && continue
+      ensure_ou_baseline "arn:aws:organizations::$MGMT_ID:ou/$ORG_ID/$cid" || warn "OU $n is not registered with Control Tower"
+    done
+  fi
+
   if [[ "$ENABLE_CONTROLS" == "true" ]]; then
     local ou ouid id
     for ouid in $(echo "$targets" | tr ',' ' '); do
       ou="arn:aws:organizations::$MGMT_ID:ou/$ORG_ID/$ouid"
+      ensure_ou_baseline "$ou" || warn "OU $ouid is not registered with Control Tower; detective controls on it will be refused"
       while IFS='|' read -r id _; do
         [[ -z "$id" || "$id" == \#* ]] && continue
         enable_control "$id" "$ou" || warn "control $id could not be enabled on $ouid (continuing)"
@@ -140,9 +156,18 @@ phase1() {
   fi
 
   if [[ -n "${ALERT_EMAIL:-}" ]]; then
+    # One SERVICE-dimension anomaly monitor is allowed per account: reuse one that already exists,
+    # unless our own stack created it (then keep managing it).
+    local mon=""
+    if ! stack_has_resource "$STACK_BUDGETS" CostAnomalyMonitor; then
+      mon="$(aws ce get-anomaly-monitors --region us-east-1 \
+             --query "AnomalyMonitors[?MonitorType=='DIMENSIONAL' && MonitorDimension=='SERVICE'].MonitorArn | [0]" \
+             --output text | first_value)"
+      [[ -z "$mon" ]] || skip "reusing existing cost anomaly monitor ($mon)"
+    fi
     cfn_deploy "$STACK_BUDGETS" layer1-governance/budgets.yaml --capabilities CAPABILITY_IAM --parameter-overrides \
       AlertEmail="$ALERT_EMAIL" MonthlyLimitUsd="$MONTHLY_BUDGET_USD" AnomalyThresholdUsd="$ANOMALY_THRESHOLD_USD" \
-      EnableSpendDeny="$ENABLE_SPEND_DENY" TargetOuIds="$targets"
+      ExistingAnomalyMonitorArn="$mon" EnableSpendDeny="$ENABLE_SPEND_DENY" TargetOuIds="$targets"
   else
     skip "budgets (set ALERT_EMAIL to enable)"
   fi
@@ -151,20 +176,33 @@ phase1() {
 # ------------------------------------------------------------------ layer 2
 phase2() {
   require_org
-  local audit region targets ev_regions
+  local audit region targets ev_regions cur_admin
   audit="$(account_id_by_name "$AUDIT_ACCOUNT_NAME")"; [[ -n "$audit" ]] || die "Audit account '$AUDIT_ACCOUNT_NAME' not found"
   targets="$(target_ou_ids "$ROOT_ID")"
 
   # GuardDuty organization-wide (replaces the per-account detector StackSet).
   for region in $(echo "$GOVERNED_REGIONS" | tr ',' ' '); do
-    if [[ "$(aws guardduty list-organization-admin-accounts --region "$region" --query "adminAccounts[?adminAccountId=='$audit'] | length(@)" --output text)" != "0" ]]; then
-      skip "GuardDuty delegated admin already set in $region"
+    # NB: GuardDuty returns AdminAccounts/AdminAccountId (capitalised); JMESPath is case-sensitive.
+    cur_admin="$(aws guardduty list-organization-admin-accounts --region "$region" \
+                 --query 'AdminAccounts[0].AdminAccountId' --output text | first_value)"
+    if [[ "$cur_admin" == "$audit" ]]; then
+      skip "GuardDuty delegated admin already set to $audit in $region"
+    elif [[ -n "$cur_admin" ]]; then
+      [[ "$GUARDDUTY_REPLACE_ADMIN" == "true" ]] \
+        || die "GuardDuty in $region already has delegated admin $cur_admin. Only one is allowed. Set GUARDDUTY_REPLACE_ADMIN=true to replace it with $audit (check first that it has no members you rely on)."
+      warn "replacing GuardDuty delegated admin $cur_admin with $audit in $region"
+      aws guardduty disable-organization-admin-account --admin-account-id "$cur_admin" --region "$region"
+      for _ in 1 2 3 4 5 6; do
+        [[ -z "$(aws guardduty list-organization-admin-accounts --region "$region" --query 'AdminAccounts[0].AdminAccountId' --output text | first_value)" ]] && break
+        sleep 5
+      done
+      aws guardduty enable-organization-admin-account --admin-account-id "$audit" --region "$region"
     else
       log "delegating GuardDuty admin to $audit in $region"
       aws guardduty enable-organization-admin-account --admin-account-id "$audit" --region "$region"
     fi
     ( assume_in "$audit"
-      det="$(aws guardduty list-detectors --region "$region" --query 'DetectorIds[0]' --output text | sed 's/^None$//')"
+      det="$(aws guardduty list-detectors --region "$region" --query 'DetectorIds[0]' --output text | first_value)"
       [[ -n "$det" ]] || det="$(aws guardduty create-detector --enable --region "$region" --query DetectorId --output text)"
       aws guardduty update-organization-configuration --detector-id "$det" --auto-enable-organization-members ALL --region "$region" )
   done
