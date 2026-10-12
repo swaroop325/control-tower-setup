@@ -25,6 +25,12 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: Attach the org-perimeter RCP (can break legitimate cross-org S3 access, review first)
+  DenyRootPolicyName: {Type: String, Default: deny-root-user-actions}
+  ProtectOrgPolicyName: {Type: String, Default: protect-org-and-security-services}
+  RcpPolicyName: {Type: String, Default: enforce-org-identity-perimeter}
+  TagPolicyName: {Type: String, Default: standard-tags}
+  BillingPolicyName: {Type: String, Default: protect-billing-settings}
+  Ec2PolicyName: {Type: String, Default: ec2-baseline}
   CreateDenyRoot: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
   CreateProtectOrg: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
   CreateRcp: {Type: String, Default: "true", AllowedValues: ["true", "false"]}
@@ -46,7 +52,7 @@ Resources:
     Type: "AWS::Organizations::Policy"
     Condition: DoDenyRoot
     Properties:
-      Name: deny-root-user-actions
+      Name: !Ref DenyRootPolicyName
       Description: Denies all actions performed by the account root user
       Type: SERVICE_CONTROL_POLICY
       Content:
@@ -67,7 +73,7 @@ Resources:
     Type: "AWS::Organizations::Policy"
     Condition: DoProtectOrg
     Properties:
-      Name: protect-org-and-security-services
+      Name: !Ref ProtectOrgPolicyName
       Description: Blocks leaving the org and disabling GuardDuty / Security Hub, except for Control Tower
       Type: SERVICE_CONTROL_POLICY
       Content:
@@ -102,7 +108,7 @@ Resources:
     Type: "AWS::Organizations::Policy"
     Condition: DoRcp
     Properties:
-      Name: enforce-org-identity-perimeter
+      Name: !Ref RcpPolicyName
       Description: Denies cross-org access to S3 and AssumeRole (identity perimeter)
       Type: RESOURCE_CONTROL_POLICY
       Content:
@@ -131,7 +137,7 @@ Resources:
     Type: "AWS::Organizations::Policy"
     Condition: DoTagPolicy
     Properties:
-      Name: standard-tags
+      Name: !Ref TagPolicyName
       Description: Standard tag keys (Environment, Owner, CostCenter, Project)
       Type: TAG_POLICY
       Content:
@@ -159,7 +165,7 @@ Resources:
     Type: "AWS::Organizations::Policy"
     Condition: DoBilling
     Properties:
-      Name: protect-billing-settings
+      Name: !Ref BillingPolicyName
       Description: Member accounts cannot change billing, account settings or payment methods
       Type: SERVICE_CONTROL_POLICY
       Content:
@@ -180,7 +186,7 @@ Resources:
     Type: "AWS::Organizations::Policy"
     Condition: DoEc2Declarative
     Properties:
-      Name: ec2-baseline
+      Name: !Ref Ec2PolicyName
       Description: Enforced account-level EC2 settings - IMDSv2 only, no serial console, no public AMI/snapshot sharing
       Type: DECLARATIVE_POLICY_EC2
       Content:

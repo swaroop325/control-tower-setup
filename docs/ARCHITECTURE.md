@@ -104,5 +104,5 @@ The reference architecture has five numbered stages:
 
 ## 6. Deploy order
 
-Superseded by the README: `scripts/deploy.sh` runs layers 0 (foundation and landing zone),
+Superseded by the [README](../README.md): `scripts/deploy.sh` runs layers 0 (foundation and landing zone),
 1 (governance) and 2 (baseline) in order, skipping anything that already exists.
