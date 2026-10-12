@@ -126,7 +126,8 @@ Resources:
             Action:
               - "logs:CreateLogStream"
               - "logs:PutLogEvents"
-            Resource: !Sub "arn:${AWS::Partition}:logs:*:*:log-group:aws-controltower/CloudTrailLogs:*"
+            # Landing zone 4.x names the group aws-controltower/CloudTrailLogs-<suffix>
+            Resource: !Sub "arn:${AWS::Partition}:logs:*:*:log-group:aws-controltower/CloudTrailLogs*:*"
       Roles:
         - !Ref AWSControlTowerCloudTrailRole
 

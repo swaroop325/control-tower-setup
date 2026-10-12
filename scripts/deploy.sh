@@ -46,7 +46,7 @@ phase0() {
         create_roles="$(stack_param "$STACK_PREREQUISITES" CreateRoles)"
         sec_ou="$(stack_param "$STACK_PREREQUISITES" ExistingSecurityOuId)"
       else
-        if [[ $n -eq 0 ]]; then create_roles=true; else create_roles=false; skip "Control Tower service roles already exist (reused)"; fi
+        if [[ $n -eq 0 ]]; then create_roles=true; else create_roles=false; skip "Control Tower service roles already exist (reused)"; ensure_cloudtrail_role_policy; fi
         sec_ou="$(ou_id "$SECURITY_OU_NAME" "$ROOT_ID")"
         [[ -z "$sec_ou" ]] || skip "reusing existing OU '$SECURITY_OU_NAME' ($sec_ou)"
       fi

@@ -10,6 +10,14 @@ stack_output() { aws cloudformation describe-stacks --stack-name "$1" --query "S
 # 1-hour limit, so long operations (landing zone) still finish.
 cfn_deploy() {
   local stack="$1" tpl="$2"; shift 2
+  case "$(stack_status "$stack")" in
+    ROLLBACK_COMPLETE|CREATE_FAILED|DELETE_FAILED)
+      # A stack that never created successfully cannot be updated; it holds nothing worth keeping.
+      warn "stack $stack is in $(stack_status "$stack") from a failed attempt; deleting it before retrying"
+      aws cloudformation delete-stack --stack-name "$stack"
+      aws cloudformation wait stack-delete-complete --stack-name "$stack" || die "could not delete failed stack $stack"
+      ;;
+  esac
   log "deploying stack $stack"
   if ! aws cloudformation deploy --no-fail-on-empty-changeset --stack-name "$stack" \
          --template-file "$REPO_ROOT/$tpl" --tags "$TAG_KEY=$TAG_VALUE" "$@"; then
