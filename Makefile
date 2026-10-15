@@ -4,6 +4,9 @@ SHELL := /bin/bash
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
+config: ## create config.env from config.env.example (never overwrites)
+	@test -f config.env && echo 'config.env already exists' || (cp config.env.example config.env && echo 'created config.env - edit it')
+
 lint: ## offline checks (cfn-lint, shell, JSON, parameter wiring)
 	tests/lint.sh
 
@@ -26,4 +29,4 @@ harden: ## apply account-level hardening to all (or ACCOUNTS="id id") accounts
 destroy: whoami ## tear down layers 2 -> 1 (DESTROY_LANDING_ZONE=true for layer 0)
 	scripts/destroy.sh
 
-.PHONY: help lint validate whoami deploy harden destroy
+.PHONY: help config lint validate whoami deploy harden destroy

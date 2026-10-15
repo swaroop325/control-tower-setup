@@ -38,6 +38,16 @@ if bash -c '. config/defaults.env' 2>/dev/null; then ok "defaults.env sources cl
 if grep -rEn "AKIA[0-9A-Z]{16}|aws_secret_access_key" -I . 2>/dev/null \
      | grep -v -e '^./.git/' -e '^./tests/lint.sh' | grep -q .; then bad "possible secret committed"; else ok "no obvious secrets"; fi
 
+echo "config.env.example documents every default"
+missing=$(python3 - <<'PY'
+import re
+d=set(re.findall(r':\s*"\$\{([A-Z0-9_]+):=', open("config/defaults.env").read()))
+e=set(re.findall(r'^#?\s*([A-Z0-9_]+)=', open("config.env.example").read(), re.M))
+print(" ".join(sorted(d-e)))
+PY
+)
+if [[ -z "$missing" ]]; then ok "all settings listed"; else bad "undocumented settings: $missing"; fi
+
 echo "script -> template parameters"
 python3 - <<'PY' || fail=1
 import re,glob,sys

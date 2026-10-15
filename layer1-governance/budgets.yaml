@@ -12,6 +12,21 @@ Parameters:
   AlertEmail:
     Type: String
     Description: Email that receives the budget alerts
+  AlertLowPercent:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    MaxValue: 100
+  AlertMidPercent:
+    Type: Number
+    Default: 80
+    MinValue: 1
+    MaxValue: 100
+  AlertHighPercent:
+    Type: Number
+    Default: 100
+    MinValue: 1
+    MaxValue: 100
   AnomalyThresholdUsd:
     Type: Number
     Default: 50
@@ -54,28 +69,28 @@ Resources:
         - Notification:
             NotificationType: ACTUAL
             ComparisonOperator: GREATER_THAN
-            Threshold: 50
+            Threshold: !Ref AlertLowPercent
             ThresholdType: PERCENTAGE
           Subscribers:
             - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
         - Notification:
             NotificationType: ACTUAL
             ComparisonOperator: GREATER_THAN
-            Threshold: 80
+            Threshold: !Ref AlertMidPercent
             ThresholdType: PERCENTAGE
           Subscribers:
             - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
         - Notification:
             NotificationType: ACTUAL
             ComparisonOperator: GREATER_THAN
-            Threshold: 100
+            Threshold: !Ref AlertHighPercent
             ThresholdType: PERCENTAGE
           Subscribers:
             - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
         - Notification:
             NotificationType: FORECASTED
             ComparisonOperator: GREATER_THAN
-            Threshold: 100
+            Threshold: !Ref AlertHighPercent
             ThresholdType: PERCENTAGE
           Subscribers:
             - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
@@ -145,7 +160,7 @@ Resources:
       ActionType: APPLY_SCP_POLICY
       ActionThreshold:
         Type: PERCENTAGE
-        Value: 100
+        Value: !Ref AlertHighPercent
       ApprovalModel: AUTOMATIC
       ExecutionRoleArn: !GetAtt BudgetActionRole.Arn
       Definition:

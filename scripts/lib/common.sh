@@ -10,7 +10,10 @@ TAG_VALUE=control-tower-setup
 if [[ -f "$REPO_ROOT/config.env" ]]; then
   while IFS= read -r _line || [[ -n "$_line" ]]; do
     [[ "$_line" =~ ^[[:space:]]*# || -z "${_line//[[:space:]]/}" ]] && continue
-    _k="${_line%%=*}"; _v="${_line#*=}"; _v="${_v%\"}"; _v="${_v#\"}"
+    _k="${_line%%=*}"; _v="${_line#*=}"
+    _v="${_v%%[[:space:]]#*}"                       # drop an inline "  # comment"
+    _v="${_v%"${_v##*[![:space:]]}"}"               # trim trailing whitespace
+    _v="${_v%\"}"; _v="${_v#\"}"
     [[ -n "${!_k+x}" ]] || export "$_k=$_v"
   done < "$REPO_ROOT/config.env"
   unset _line _k _v

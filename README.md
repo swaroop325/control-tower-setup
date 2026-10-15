@@ -4,7 +4,7 @@ A layered, declarative AWS Control Tower landing zone built from native CloudFor
 resources and driven by one idempotent script. No standing Lambda. Anything that already
 exists (organization, landing zone, accounts, OUs, controls, policies) is detected and skipped.
 
-Design and rationale: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Design and rationale: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Operating procedures: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Repository layout
 
@@ -19,7 +19,7 @@ layer2-baseline/           account-baseline-stackset.yaml, security-account.yaml
 scripts/                   deploy.sh, destroy.sh, harden-accounts.sh, lib/ (common, cfn, org, controls, stacksets)
 tests/lint.sh              offline checks, also run in CI (.github/workflows/lint.yml)
 Makefile                   make lint | validate | deploy | destroy | harden
-docs/                      ARCHITECTURE.md
+docs/                      ARCHITECTURE.md, RUNBOOK.md
 ```
 
 ## Configuration
@@ -35,11 +35,18 @@ Settings resolve in this order: command-line environment, then `config.env`, the
 | `LOG_ARCHIVE_EMAIL`, `AUDIT_EMAIL` | none (required for layer 0) | New, never-used root emails |
 | `ALERT_EMAIL` | none | Budget + security alert recipient |
 | `ENABLE_ACCESS_MANAGEMENT` | `true` | Integrate with IAM Identity Center |
-| `MONTHLY_BUDGET_USD`, `ENABLE_SPEND_DENY` | `500`, `false` | Budget and automatic spend-deny SCP |
+| `ENABLE_BUDGETS` | `false` | Budget, alert emails and cost-anomaly subscription (off unless set `true`) |
+| `MONTHLY_BUDGET_USD`, `ENABLE_SPEND_DENY` | `500`, `false` | Budget limit and automatic spend-deny SCP |
 | `PASSWORD_MAX_AGE_DAYS` | `90` | `0` disables password expiry |
 | `HARDEN_ACCOUNTS` | `true` | Run account hardening at the end of layer 2 |
+| `ENABLE_SECURITY_HUB` | `false` | Delegate Security Hub to `Audit`, enable standards and auto-enable there |
+| `SECURITYHUB_REPLACE_ADMIN` | `false` | Allow replacing an existing Security Hub admin (also `GUARDDUTY_REPLACE_ADMIN`) |
+| `SECURITYHUB_STANDARDS` | FSBP | Standards enabled in `Audit` (comma list; add CIS if needed) |
+| `BUDGET_ALERT_*_PERCENT` | `50/80/100` | Budget alert thresholds |
 
-Stack, OU and policy names are settings too (see `config/defaults.env`).
+Every setting is listed in `config.env.example` (generated from `config/defaults.env`, and checked by
+`tests/lint.sh` so they can't drift). `make config` creates your `config.env`. Stack, OU and policy names are
+settings too.
 
 ## Usage
 
@@ -80,9 +87,12 @@ only if this repo enabled them (tagged `ManagedBy=control-tower-setup`).
 
 ## Validation status
 
-`cfn-lint` and `validate-template` pass on every template, and `tests/lint.sh` passes. The
-deploy/destroy scripts have not been run against a live organization; test in a disposable
-Organization first.
+`tests/lint.sh` passes (cfn-lint, shell syntax, JSON, parameter wiring, config documentation). Layers 0, 1
+and 2 have been run against a real organization: landing zone ACTIVE and IN_SYNC, OUs registered,
+controls and policies applied, GuardDuty and Access Analyzer delegated to Audit. The bugs found in that
+run are fixed and are listed in the [runbook](docs/RUNBOOK.md) troubleshooting table. Security Hub
+delegation and the Security-OU event alerts are implemented but have not run live yet. Test any change in a
+disposable organization first.
 
 ## Known limits
 

@@ -155,11 +155,16 @@ phase1() {
     skip "organization policies already exist"
   fi
 
-  if [[ -n "${ALERT_EMAIL:-}" ]]; then
+  if [[ "$ENABLE_BUDGETS" != "true" ]]; then
+    skip "budgets and cost alerts (ENABLE_BUDGETS=true to deploy; an existing $STACK_BUDGETS stack is left untouched)"
+  elif [[ -z "${ALERT_EMAIL:-}" ]]; then
+    die "ENABLE_BUDGETS=true needs ALERT_EMAIL (who should receive the alerts)"
+  else
     # One SERVICE-dimension anomaly monitor is allowed per account: reuse one that already exists,
     # unless our own stack created it (then keep managing it).
     local mon=""
     if ! stack_has_resource "$STACK_BUDGETS" CostAnomalyMonitor; then
+      # Cost Explorer is a global service served from us-east-1 only.
       mon="$(aws ce get-anomaly-monitors --region us-east-1 \
              --query "AnomalyMonitors[?MonitorType=='DIMENSIONAL' && MonitorDimension=='SERVICE'].MonitorArn | [0]" \
              --output text | first_value)"
@@ -167,9 +172,8 @@ phase1() {
     fi
     cfn_deploy "$STACK_BUDGETS" layer1-governance/budgets.yaml --capabilities CAPABILITY_IAM --parameter-overrides \
       AlertEmail="$ALERT_EMAIL" MonthlyLimitUsd="$MONTHLY_BUDGET_USD" AnomalyThresholdUsd="$ANOMALY_THRESHOLD_USD" \
-      ExistingAnomalyMonitorArn="$mon" EnableSpendDeny="$ENABLE_SPEND_DENY" TargetOuIds="$targets"
-  else
-    skip "budgets (set ALERT_EMAIL to enable)"
+      ExistingAnomalyMonitorArn="$mon" EnableSpendDeny="$ENABLE_SPEND_DENY" TargetOuIds="$targets" \
+      AlertLowPercent="$BUDGET_ALERT_LOW_PERCENT" AlertMidPercent="$BUDGET_ALERT_MID_PERCENT" AlertHighPercent="$BUDGET_ALERT_HIGH_PERCENT"
   fi
 }
 
@@ -208,13 +212,9 @@ phase2() {
   done
 
   if [[ "$ENABLE_SECURITY_HUB" == "true" ]]; then
-    aws organizations enable-aws-service-access --service-principal securityhub.amazonaws.com 2>/dev/null || true
-    for region in $(echo "$GOVERNED_REGIONS" | tr ',' ' '); do
-      aws securityhub enable-organization-admin-account --admin-account-id "$audit" --region "$region" 2>/dev/null \
-        && log "Security Hub delegated to $audit in $region" || skip "Security Hub delegation in $region (already set)"
-    done
+    securityhub_setup "$audit"
   else
-    skip "Security Hub (ENABLE_SECURITY_HUB=true to enable)"
+    skip "Security Hub (ENABLE_SECURITY_HUB=true to enable and delegate to Audit)"
   fi
 
   # IAM Access Analyzer (organization, external access = free) delegated to the Audit account.
@@ -237,7 +237,7 @@ phase2() {
   # Critical-event forwarding: member accounts via StackSet, management account via a plain stack.
   # Governed regions plus the global-services region (global IAM / sign-in events only land there).
   ev_regions="$(csv_unique "$GOVERNED_REGIONS,$GLOBAL_SERVICES_REGION")"
-  stackset_ensure "$STACKSET_EVENT_ALERTS" layer2-baseline/event-alerts.yaml "$targets" "$ev_regions" \
+  stackset_ensure "$STACKSET_EVENT_ALERTS" layer2-baseline/event-alerts.yaml "$(alert_ou_ids "$ROOT_ID")" "$ev_regions" \
     ParameterKey=AuditAccountId,ParameterValue="$audit" ParameterKey=AuditBusRegion,ParameterValue="$HOME_REGION"
   for region in $(echo "$ev_regions" | tr ',' ' '); do
     AWS_DEFAULT_REGION="$region" cfn_deploy "$STACK_EVENT_ALERTS_MGMT" layer2-baseline/event-alerts.yaml --capabilities CAPABILITY_NAMED_IAM \

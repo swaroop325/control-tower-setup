@@ -26,12 +26,18 @@ if [[ -n "$audit" ]]; then
 fi
 cfn_delete "$STACK_GUARDDUTY"
 cfn_delete "$STACK_ACCOUNT_BASELINE"
-[[ -z "$targets" ]] || stackset_destroy "$STACKSET_EVENT_ALERTS" "$targets" "$ev_regions"
+alerts="$(alert_ou_ids "$ROOT_ID")"
+[[ -z "$alerts" ]] || stackset_destroy "$STACKSET_EVENT_ALERTS" "$alerts" "$ev_regions"
 for region in $(echo "$ev_regions" | tr ',' ' '); do AWS_DEFAULT_REGION="$region" cfn_delete "$STACK_EVENT_ALERTS_MGMT"; done
 if [[ -n "$audit" ]]; then
   aws organizations deregister-delegated-administrator --account-id "$audit" \
     --service-principal access-analyzer.amazonaws.com 2>/dev/null && log "removed Access Analyzer delegation" || true
   for region in $(echo "$GOVERNED_REGIONS" | tr ',' ' '); do
+    # Only undo a Security Hub delegation that points at Audit; the hubs and standards stay.
+    if [[ "$(securityhub_admin "$region")" == "$audit" ]]; then
+      aws securityhub disable-organization-admin-account --admin-account-id "$audit" --region "$region" \
+        && log "removed Security Hub delegation in $region" || true
+    fi
     aws guardduty disable-organization-admin-account --admin-account-id "$audit" --region "$region" 2>/dev/null \
       && log "removed GuardDuty delegation in $region" || true
   done
