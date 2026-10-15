@@ -96,7 +96,9 @@ phase1() {
   }
   ci="$(flag "$infra" InfrastructureOU)"; cs="$(flag "$sand" SandboxOU)"; cw="$(flag "$work" WorkloadsOU)"
   cp="$(flag "$prod" ProdOU)"; cu="$(flag "$uat" UatOU)"
-  if [[ "$ci$cs$cw$cp$cu" == *true* ]]; then
+  if [[ "$CREATE_OUS" != "true" ]]; then
+    skip "OU creation disabled (CREATE_OUS=false): using only the OUs that already exist"
+  elif [[ "$ci$cs$cw$cp$cu" == *true* ]]; then
     cfn_deploy "$STACK_OUS" layer1-governance/organizational-units.yaml --parameter-overrides RootId="$ROOT_ID" \
       InfrastructureOuName="$OU_INFRASTRUCTURE_NAME" SandboxOuName="$OU_SANDBOX_NAME" WorkloadsOuName="$OU_WORKLOADS_NAME" \
       ProdOuName="$OU_PROD_NAME" UatOuName="$OU_UAT_NAME" \
@@ -106,6 +108,10 @@ phase1() {
     skip "$OU_INFRASTRUCTURE_NAME, $OU_SANDBOX_NAME, $OU_WORKLOADS_NAME, $OU_PROD_NAME and $OU_UAT_NAME OUs already exist"
   fi
   local targets; targets="$(target_ou_ids "$ROOT_ID")"
+  if [[ -z "$targets" ]]; then
+    warn "none of the target OUs ($TARGET_OU_NAMES) exist; skipping controls, policies and budget deny. Create them or set TARGET_OU_NAMES."
+    return 0
+  fi
 
   # Child OUs (Prod, UAT) inherit controls from Workloads but must be registered themselves
   # before accounts can be enrolled into them.
@@ -222,11 +228,15 @@ phase2() {
   aws organizations register-delegated-administrator --account-id "$audit" \
     --service-principal access-analyzer.amazonaws.com 2>/dev/null || skip "Access Analyzer delegation already set"
 
-  cfn_deploy "$STACK_ACCOUNT_BASELINE" layer2-baseline/account-baseline-stackset.yaml --capabilities CAPABILITY_NAMED_IAM \
-    --parameter-overrides TargetOuIds="$targets" StackSetRegions="$GOVERNED_REGIONS" SecurityAccountId="$audit"
+  if [[ -z "$targets" ]]; then
+    warn "none of the target OUs ($TARGET_OU_NAMES) exist; skipping the account baseline StackSet"
+  else
+    cfn_deploy "$STACK_ACCOUNT_BASELINE" layer2-baseline/account-baseline-stackset.yaml --capabilities CAPABILITY_NAMED_IAM \
+      --parameter-overrides TargetOuIds="$targets" StackSetRegions="$GOVERNED_REGIONS" SecurityAccountId="$audit"
 
-  if [[ "$USE_GUARDDUTY_STACKSET" == "true" ]]; then
-    cfn_deploy "$STACK_GUARDDUTY" layer2-baseline/guardduty-detector-stackset.yaml --parameter-overrides TargetOuIds="$targets"
+    if [[ "$USE_GUARDDUTY_STACKSET" == "true" ]]; then
+      cfn_deploy "$STACK_GUARDDUTY" layer2-baseline/guardduty-detector-stackset.yaml --parameter-overrides TargetOuIds="$targets"
+    fi
   fi
 
   # Alerting lives IN the Audit account (event bus + SNS + Access Analyzer).
@@ -237,8 +247,12 @@ phase2() {
   # Critical-event forwarding: member accounts via StackSet, management account via a plain stack.
   # Governed regions plus the global-services region (global IAM / sign-in events only land there).
   ev_regions="$(csv_unique "$GOVERNED_REGIONS,$GLOBAL_SERVICES_REGION")"
-  stackset_ensure "$STACKSET_EVENT_ALERTS" layer2-baseline/event-alerts.yaml "$(alert_ou_ids "$ROOT_ID")" "$ev_regions" \
-    ParameterKey=AuditAccountId,ParameterValue="$audit" ParameterKey=AuditBusRegion,ParameterValue="$HOME_REGION"
+  if [[ -n "$(alert_ou_ids "$ROOT_ID")" ]]; then
+    stackset_ensure "$STACKSET_EVENT_ALERTS" layer2-baseline/event-alerts.yaml "$(alert_ou_ids "$ROOT_ID")" "$ev_regions" \
+      ParameterKey=AuditAccountId,ParameterValue="$audit" ParameterKey=AuditBusRegion,ParameterValue="$HOME_REGION"
+  else
+    warn "none of the alert OUs ($ALERT_OU_NAMES) exist; skipping the member-account event-alert StackSet"
+  fi
   for region in $(echo "$ev_regions" | tr ',' ' '); do
     AWS_DEFAULT_REGION="$region" cfn_deploy "$STACK_EVENT_ALERTS_MGMT" layer2-baseline/event-alerts.yaml --capabilities CAPABILITY_NAMED_IAM \
       --parameter-overrides AuditAccountId="$audit" AuditBusRegion="$HOME_REGION"

@@ -35,6 +35,7 @@ Settings resolve in this order: command-line environment, then `config.env`, the
 | `LOG_ARCHIVE_EMAIL`, `AUDIT_EMAIL` | none (required for layer 0) | New, never-used root emails |
 | `ALERT_EMAIL` | none | Budget + security alert recipient |
 | `ENABLE_ACCESS_MANAGEMENT` | `true` | Integrate with IAM Identity Center |
+| `CREATE_OUS` | `true` | Create missing OUs; `false` uses only OUs that already exist (with `TARGET_OU_NAMES` choosing which get policies/controls) |
 | `ENABLE_BUDGETS` | `false` | Budget, alert emails and cost-anomaly subscription (off unless set `true`) |
 | `MONTHLY_BUDGET_USD`, `ENABLE_SPEND_DENY` | `500`, `false` | Budget limit and automatic spend-deny SCP |
 | `PASSWORD_MAX_AGE_DAYS` | `90` | `0` disables password expiry |
