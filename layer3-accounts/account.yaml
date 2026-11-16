@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Layer 3 - one stack per account: optionally creates an OU, registers it with Control Tower, and enrolls a new
+  account through Account Factory. Every piece is switchable so the same template covers "account in an existing
+  OU", "new OU + account" and "OU only". Deploy in the management account, in the Control Tower home Region.
+  scripts/new-account.sh --engine stack drives it (it sets the flags from what it detects).
+
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        - W1030   # optional inputs default to "" and are only used when their switch is true
+
+Parameters:
+  CreateOu:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Create the OU (true) or use ExistingOuId (false)
+  OuName:
+    Type: String
+    Default: ""
+    Description: OU name (the name to create, or the name of ExistingOuId; Account Factory needs it either way)
+  ParentOuId:
+    Type: String
+    Default: ""
+    Description: Parent OU or root ID for the new OU (when CreateOu is true)
+  ExistingOuId:
+    Type: String
+    Default: ""
+    Description: ID of an existing OU to use (when CreateOu is false)
+  RegisterOu:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Register the OU with Control Tower (needed once per OU, before an account can be created in it)
+  OrganizationId:
+    Type: String
+    Default: ""
+    Description: Organization ID (o-xxxx), used to build the OU ARN for registration
+  BaselineId:
+    Type: String
+    Default: 17BSJV3IGJ2QSGA2
+    Description: AWSControlTowerBaseline ID
+  BaselineVersion:
+    Type: String
+    Default: "5.0"
+    Description: Baseline version compatible with the landing zone (5.0 for landing zone 4.x)
+  IdentityCenterBaselineArn:
+    Type: String
+    Default: ""
+    Description: Enabled IdentityCenterBaseline ARN (blank when the landing zone has no Identity Center integration)
+  CreateAccount:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Enroll a new account through Account Factory
+  AccountName:
+    Type: String
+    Default: ""
+  AccountEmail:
+    Type: String
+    Default: ""
+  SsoUserEmail:
+    Type: String
+    Default: ""
+  SsoUserFirstName:
+    Type: String
+    Default: ""
+  SsoUserLastName:
+    Type: String
+    Default: ""
+  ProductId:
+    Type: String
+    Default: ""
+    Description: Account Factory product ID (the script detects it)
+  ProvisioningArtifactId:
+    Type: String
+    Default: ""
+  PathId:
+    Type: String
+    Default: ""
+    Description: Service Catalog launch path ID
+  Environment: {Type: String, Default: ""}
+  Owner: {Type: String, Default: ""}
+  CostCenter: {Type: String, Default: ""}
+  Project: {Type: String, Default: ""}
+  DataClassification: {Type: String, Default: ""}
+
+Conditions:
+  MakeOu: !Equals [!Ref CreateOu, "true"]
+  Register: !Equals [!Ref RegisterOu, "true"]
+  HasIdc: !Not [!Equals [!Ref IdentityCenterBaselineArn, ""]]
+  MakeAccount: !Equals [!Ref CreateAccount, "true"]
+  HasEnvironment: !Not [!Equals [!Ref Environment, ""]]
+  HasOwner: !Not [!Equals [!Ref Owner, ""]]
+  HasCostCenter: !Not [!Equals [!Ref CostCenter, ""]]
+  HasProject: !Not [!Equals [!Ref Project, ""]]
+  HasDataClassification: !Not [!Equals [!Ref DataClassification, ""]]
+
+Resources:
+  Ou:
+    Type: "AWS::Organizations::OrganizationalUnit"
+    Condition: MakeOu
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref OuName
+      ParentId: !Ref ParentOuId
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  OuRegistration:
+    Type: "AWS::ControlTower::EnabledBaseline"
+    Condition: Register
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BaselineIdentifier: !Sub "arn:${AWS::Partition}:controltower:${AWS::Region}::baseline/${BaselineId}"
+      BaselineVersion: !Ref BaselineVersion
+      TargetIdentifier: !Sub
+        - "arn:${AWS::Partition}:organizations::${AWS::AccountId}:ou/${OrganizationId}/${OuId}"
+        - OuId: !If [MakeOu, !Ref Ou, !Ref ExistingOuId]
+      Parameters: !If
+        - HasIdc
+        - - Key: IdentityCenterEnabledBaselineArn
+            Value: !Ref IdentityCenterBaselineArn
+        - !Ref "AWS::NoValue"
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
+
+  Account:
+    Type: "AWS::ServiceCatalog::CloudFormationProvisionedProduct"
+    Condition: MakeAccount
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ProvisionedProductName: !Ref AccountName
+      ProductId: !Ref ProductId
+      ProvisioningArtifactId: !Ref ProvisioningArtifactId
+      PathId: !Ref PathId
+      ProvisioningParameters:
+        - {Key: AccountName, Value: !Ref AccountName}
+        - {Key: AccountEmail, Value: !Ref AccountEmail}
+        - {Key: SSOUserEmail, Value: !Ref SsoUserEmail}
+        - {Key: SSOUserFirstName, Value: !Ref SsoUserFirstName}
+        - {Key: SSOUserLastName, Value: !Ref SsoUserLastName}
+        - Key: ManagedOrganizationalUnit
+          Value: !Sub
+            - "${Name} (${OuId})"
+            - Name: !Ref OuName
+              OuId: !If [MakeOu, !Ref Ou, !Ref ExistingOuId]
+      Tags:
+        - {Key: ManagedBy, Value: control-tower-setup}
+        # Referencing the registration makes the account wait for it (a conditional DependsOn is not allowed).
+        - Key: OuBaseline
+          Value: !If [Register, !Ref OuRegistration, "already-registered"]
+        - !If [HasEnvironment, {Key: Environment, Value: !Ref Environment}, !Ref "AWS::NoValue"]
+        - !If [HasOwner, {Key: Owner, Value: !Ref Owner}, !Ref "AWS::NoValue"]
+        - !If [HasCostCenter, {Key: CostCenter, Value: !Ref CostCenter}, !Ref "AWS::NoValue"]
+        - !If [HasProject, {Key: Project, Value: !Ref Project}, !Ref "AWS::NoValue"]
+        - !If [HasDataClassification, {Key: DataClassification, Value: !Ref DataClassification}, !Ref "AWS::NoValue"]
+
+Outputs:
+  OuId:
+    Description: OU the account lives in
+    Value: !If [MakeOu, !Ref Ou, !Ref ExistingOuId]
+  ProvisionedProductId:
+    Condition: MakeAccount
+    Value: !Ref Account

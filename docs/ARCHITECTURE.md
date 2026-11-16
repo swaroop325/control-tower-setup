@@ -32,6 +32,7 @@ OU names and the set of OUs that receive policies, controls and alerts are setti
 | | script + `controls.txt` | OU registration (`AWSControlTowerBaseline`), preventive and detective controls, region deny |
 | | `policies/organization-policies.yaml` | SCPs (deny root, protect org and security services, protect billing), RCP, tag policy, EC2 declarative policy |
 | | `budgets.yaml` | Budget with alert thresholds, cost-anomaly subscription, optional deny-new-spend SCP |
+| 3 Accounts | `scripts/new-account.sh` (+ `layer3-accounts/account.yaml`) | On demand: new OU (registered with Control Tower) and/or new account through Account Factory, then tags, hardening, membership and StackSet checks |
 | 2 Baseline | script | GuardDuty and Security Hub delegated to Audit, Access Analyzer delegation |
 | | `account-baseline-stackset.yaml` | Cross-account audit role per member account (service-managed StackSet) |
 | | `security-account.yaml` (in Audit) | SNS topic, org event bus, alert rules, organization Access Analyzer |

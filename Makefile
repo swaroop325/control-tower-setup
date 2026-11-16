@@ -23,10 +23,13 @@ deploy: lint whoami ## deploy all layers (idempotent)
 deploy-%: lint whoami ## deploy one layer, e.g. make deploy-0
 	scripts/deploy.sh $*
 
+new-account: ## plan (or APPLY=1) a new OU/account: make new-account ARGS='--ou Finance --name x --email y ...'
+	scripts/new-account.sh $(ARGS) $(if $(APPLY),--apply)
+
 harden: ## apply account-level hardening to all (or ACCOUNTS="id id") accounts
 	scripts/harden-accounts.sh $(ACCOUNTS)
 
 destroy: whoami ## tear down layers 2 -> 1 (DESTROY_LANDING_ZONE=true for layer 0)
 	scripts/destroy.sh
 
-.PHONY: help config lint validate whoami deploy harden destroy
+.PHONY: help new-account config lint validate whoami deploy harden destroy

@@ -15,12 +15,16 @@
 | When ready | Delete legacy trails duplicating the org trail (`aws cloudtrail delete-trail`) once the Control Tower trail is verified |
 | Identity Center | Add people to the Control Tower groups and assign permission sets to accounts |
 
-## Adding a workload account
-Create or enrol the account under `Workloads` (or `Prod`/`UAT`) with Account Factory. OU controls,
-policies, the baseline StackSet and event alerts then apply automatically. Run
-`make harden ACCOUNTS=<id>` to apply the account-level settings. Before enrolling an existing account,
-check it for IMDSv1 use, public AMI/snapshot sharing and non-TLS S3 access, which the policies block, and
-for an existing Config recorder or CloudTrail trail that must be removed or adjusted.
+## Adding a workload account (layer 3)
+Use `scripts/new-account.sh` (see the README for modes A/B/C and `--engine cli|stack`). It is plan-first, idempotent and detects the existing setup:
+- A new OU must sit under an OU in `TARGET_OU_NAMES` (default parent `Workloads`) so it inherits the SCPs,
+  RCP, tag and EC2 policies and Control Tower controls; it refuses anything else with the reason.
+- The OU is registered with Control Tower before the account is created (Account Factory only offers registered OUs).
+- Account Factory needs an Identity Center user for the account (`--sso-email/--sso-first/--sso-last`).
+- Accounts that already exist but were not created through Account Factory are not enrolled by the script;
+  enrol them in the console (Control Tower > Organization), then run `make harden ACCOUNTS=<id>`. Before enrolling,
+  check for IMDSv1 use, public AMI/snapshot sharing, non-TLS S3 access, and an existing Config recorder or trail.
+- Account Factory provisions one account at a time; allow 10-30 minutes.
 
 ## Changing governed Regions
 Edit `GOVERNED_REGIONS` (and `ALLOWED_REGIONS`), then `scripts/deploy.sh 0` updates the landing zone and

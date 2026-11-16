@@ -16,7 +16,7 @@ layer0-foundation/         prerequisites.yaml  Security OU, Log Archive + Audit 
 layer1-governance/         organizational-units.yaml, budgets.yaml, controls.txt, policies/
 layer2-baseline/           account-baseline-stackset.yaml, security-account.yaml,
                            event-alerts.yaml, guardduty-detector-stackset.yaml (optional)
-scripts/                   deploy.sh, destroy.sh, harden-accounts.sh, lib/ (common, cfn, org, controls, stacksets)
+scripts/                   deploy.sh, destroy.sh, new-account.sh (layer 3), harden-accounts.sh, lib/ (common, cfn, org, controls, stacksets)
 tests/lint.sh              offline checks, also run in CI (.github/workflows/lint.yml)
 Makefile                   make lint | validate | deploy | destroy | harden
 docs/                      ARCHITECTURE.md, RUNBOOK.md
@@ -73,6 +73,28 @@ credentials; only the templates are sent to CloudFormation.
 | Preventive (blocks the action) | SCPs (deny root, protect org membership + GuardDuty/Security Hub, protect billing), region-deny, root-access-key and S3-TLS controls, EC2 declarative policy (IMDSv2 only, no serial console, no public AMIs/snapshots); optional RCP and spend-deny SCP |
 | Detective (reports after the fact) | Control Tower detective controls (MFA, SSH/RDP, encryption, public S3/RDS/EBS, public IPs, versioning), GuardDuty, Config, Access Analyzer, critical-event alerts, budgets, cost anomalies |
 | Account-level settings | `scripts/harden-accounts.sh`: password policy, S3 Block Public Access, EBS default encryption |
+
+### Layer 3 - add an OU and/or a new account
+`scripts/new-account.sh` is standalone and plan-first (`--apply` makes changes). It detects the landing zone,
+Account Factory, the OU and any existing account, then runs one of three modes:
+
+| Mode | You pass | Result |
+|---|---|---|
+| **A** account in an existing OU | `--ou Prod --name ... --email ...` (add `--no-create-ou` to forbid creating) | enrolls the account; the OU is registered first if needed |
+| **B** from scratch | `--ou Finance --new-ou --name ... --email ...` | creates the OU under `--parent` (default `Workloads`), registers it, enrolls the account |
+| **C** OU only | `--ou Finance` | creates and registers the OU, stops |
+
+Both engines produce the same result: `--engine cli` (default) calls the APIs; `--engine stack` deploys one
+CloudFormation stack per account from [layer3-accounts/account.yaml](layer3-accounts/account.yaml) in two steps
+(OU + registration, wait for Account Factory, then the account). The stack retains the OU, registration and account
+on delete. After enrollment the script tags the account, hardens it, checks GuardDuty / Security Hub membership
+and the StackSet rollout, and can add a per-account budget.
+```
+make new-account ARGS="--ou Finance --new-ou --name finance-prod --email aws-finance-prod@example.com \
+    --sso-email jane@example.com --sso-first Jane --sso-last Doe --env prod --owner jane --project fin \
+    --cost-center cc1 --data-class internal"                                                  # plan
+make new-account APPLY=1 ARGS="..."                                                            # do it
+```
 
 ### Adding an existing workload account
 Enrol it in Control Tower under one of the target OUs (Workloads / Sandbox / Infrastructure),
