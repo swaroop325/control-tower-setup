@@ -26,6 +26,11 @@ Parameters:
     AllowedValues: ["true", "false"]
     Description: Organization-wide IAM Access Analyzer (external access findings, free). Needs this account as delegated administrator.
 
+  AccessAnalyzerName:
+    Type: String
+    Default: org-external-access
+    Description: Name of the organization analyzer (analyzer names are unique per Region, whatever their type)
+
   CrossAccountRoleName:
     Type: String
     Default: SecurityHubReadRole
@@ -193,7 +198,7 @@ Resources:
     Type: "AWS::AccessAnalyzer::Analyzer"
     Condition: UseAccessAnalyzer
     Properties:
-      AnalyzerName: org-external-access
+      AnalyzerName: !Ref AccessAnalyzerName
       Type: ORGANIZATION
       Tags:
         - {Key: ManagedBy, Value: control-tower-setup}

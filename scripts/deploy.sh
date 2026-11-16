@@ -33,32 +33,38 @@ phase0() {
   if [[ -n "$(lz_arn)" ]]; then
     skip "Control Tower landing zone already exists ($(lz_arn))"
   else
-    local lg au n=0 r sec_ou create_roles
+    local lg au n=0 r sec_ou create_roles mk_lg mk_au
     lg="$(account_id_by_name "$LOG_ARCHIVE_ACCOUNT_NAME")"; au="$(account_id_by_name "$AUDIT_ACCOUNT_NAME")"
     for r in AWSControlTowerAdmin AWSControlTowerCloudTrailRole AWSControlTowerStackSetRole AWSControlTowerConfigAggregatorRoleForOrganizations; do
       role_exists "$r" && n=$((n+1))
     done
     [[ $n -eq 0 || $n -eq 4 ]] || die "Only $n of the 4 Control Tower roles exist. Create or remove them so all four are consistent."
-    [[ -z "$lg" && -z "$au" ]] || [[ -n "$lg" && -n "$au" ]] || die "Only one of the Log Archive ('$lg') / Audit ('$au') accounts exists."
-    if [[ -z "$lg" ]] || stack_exists "$STACK_PREREQUISITES"; then
-      need LOG_ARCHIVE_EMAIL AUDIT_EMAIL
-      if stack_exists "$STACK_PREREQUISITES"; then   # re-run: keep whatever the stack was created with
-        create_roles="$(stack_param "$STACK_PREREQUISITES" CreateRoles)"
-        sec_ou="$(stack_param "$STACK_PREREQUISITES" ExistingSecurityOuId)"
-      else
-        if [[ $n -eq 0 ]]; then create_roles=true; else create_roles=false; skip "Control Tower service roles already exist (reused)"; ensure_cloudtrail_role_policy; fi
-        sec_ou="$(ou_id "$SECURITY_OU_NAME" "$ROOT_ID")"
-        [[ -z "$sec_ou" ]] || skip "reusing existing OU '$SECURITY_OU_NAME' ($sec_ou)"
-      fi
+    if stack_exists "$STACK_PREREQUISITES"; then   # re-run: keep whatever the stack was created with
+      create_roles="$(stack_param "$STACK_PREREQUISITES" CreateRoles)"
+      sec_ou="$(stack_param "$STACK_PREREQUISITES" ExistingSecurityOuId)"
+      mk_lg="$(stack_param "$STACK_PREREQUISITES" CreateLogArchive)"; mk_au="$(stack_param "$STACK_PREREQUISITES" CreateAudit)"
+    else
+      # Create only what is missing: each account and the roles are detected independently.
+      if [[ $n -eq 0 ]]; then create_roles=true; else create_roles=false; skip "Control Tower service roles already exist (reused)"; ensure_cloudtrail_role_policy; fi
+      sec_ou="$(ou_id "$SECURITY_OU_NAME" "$ROOT_ID")"
+      [[ -z "$sec_ou" ]] || skip "reusing existing OU '$SECURITY_OU_NAME' ($sec_ou)"
+      if [[ -z "$lg" ]]; then mk_lg=true; else mk_lg=false; skip "Log Archive account already exists ($lg)"; fi
+      if [[ -z "$au" ]]; then mk_au=true; else mk_au=false; skip "Audit account already exists ($au)"; fi
+    fi
+    [[ "$mk_lg" != true ]] || need LOG_ARCHIVE_EMAIL
+    [[ "$mk_au" != true ]] || need AUDIT_EMAIL
+    if [[ "$create_roles" == true || "$mk_lg" == true || "$mk_au" == true ]] || stack_exists "$STACK_PREREQUISITES"; then
       cfn_deploy "$STACK_PREREQUISITES" layer0-foundation/prerequisites.yaml --capabilities CAPABILITY_NAMED_IAM \
         --parameter-overrides RootId="$ROOT_ID" SecurityOuName="$SECURITY_OU_NAME" ExistingSecurityOuId="$sec_ou" \
-          CreateRoles="$create_roles" \
-          LoggingAccountName="$LOG_ARCHIVE_ACCOUNT_NAME" LoggingAccountEmail="$LOG_ARCHIVE_EMAIL" \
-          SecurityAccountName="$AUDIT_ACCOUNT_NAME" SecurityAccountEmail="$AUDIT_EMAIL"
-      lg="$(stack_output "$STACK_PREREQUISITES" LogArchiveAccountId)"; au="$(stack_output "$STACK_PREREQUISITES" AuditAccountId)"
+          CreateRoles="$create_roles" CreateLogArchive="$mk_lg" CreateAudit="$mk_au" \
+          LoggingAccountName="$LOG_ARCHIVE_ACCOUNT_NAME" LoggingAccountEmail="${LOG_ARCHIVE_EMAIL:-}" \
+          SecurityAccountName="$AUDIT_ACCOUNT_NAME" SecurityAccountEmail="${AUDIT_EMAIL:-}"
+      [[ "$mk_lg" != true ]] || lg="$(stack_output "$STACK_PREREQUISITES" LogArchiveAccountId)"
+      [[ "$mk_au" != true ]] || au="$(stack_output "$STACK_PREREQUISITES" AuditAccountId)"
     else
       skip "Log Archive ($lg), Audit ($au) and the Control Tower roles already exist"
     fi
+    [[ -n "$lg" && -n "$au" ]] || die "Could not resolve the Log Archive ('$lg') and Audit ('$au') account IDs"
     cfn_deploy "$STACK_LANDING_ZONE" layer0-foundation/landing-zone.yaml \
       --parameter-overrides LogArchiveAccountId="$lg" AuditAccountId="$au" \
         GovernedRegions="$GOVERNED_REGIONS" LogRetentionDays="$LOG_RETENTION_DAYS" \
@@ -240,9 +246,26 @@ phase2() {
   fi
 
   # Alerting lives IN the Audit account (event bus + SNS + Access Analyzer).
+  # Access Analyzer: only one ORGANIZATION analyzer is allowed per Region and analyzer names are unique per
+  # Region whatever their type. An organization analyzer made outside this stack is reused; a same-named
+  # analyzer of another type (e.g. ACCOUNT) makes us pick a different name. One this stack owns stays managed.
   ( assume_in "$audit"
+    aa=true; aa_name="org-external-access"
+    [[ "$ENABLE_ACCESS_ANALYZER" == "true" ]] || { aa=false; skip "Access Analyzer (ENABLE_ACCESS_ANALYZER=true to deploy)"; }
+    org_aa="$(aws accessanalyzer list-analyzers --type ORGANIZATION --query 'analyzers[0].name' --output text | first_value)"
+    st="$(aws cloudformation describe-stack-resource --stack-name "$STACK_SECURITY_ACCOUNT" --logical-resource-id OrgAccessAnalyzer \
+          --query 'StackResourceDetail.ResourceStatus' --output text 2>/dev/null || true)"
+    case "$st" in CREATE_COMPLETE|UPDATE_COMPLETE) owned=true;; *) owned=false;; esac
+    if [[ "$aa" == true && "$owned" != true ]]; then
+      if [[ -n "$org_aa" ]]; then
+        aa=false; skip "organization Access Analyzer '$org_aa' already exists (reused)"
+      elif [[ -n "$(aws accessanalyzer list-analyzers --query "analyzers[?name=='$aa_name'].name | [0]" --output text | first_value)" ]]; then
+        aa_name="org-external-access-ct"; warn "an analyzer named org-external-access already exists (not organization type); using $aa_name"
+      fi
+    fi
     cfn_deploy "$STACK_SECURITY_ACCOUNT" layer2-baseline/security-account.yaml --capabilities CAPABILITY_NAMED_IAM \
-      --parameter-overrides ManagementAccountId="$MGMT_ID" NotificationEmail="${ALERT_EMAIL:-}" OrgId="$ORG_ID" )
+      --parameter-overrides ManagementAccountId="$MGMT_ID" NotificationEmail="${ALERT_EMAIL:-}" OrgId="$ORG_ID" \
+        EnableAccessAnalyzer="$aa" AccessAnalyzerName="$aa_name" )
 
   # Critical-event forwarding: member accounts via StackSet, management account via a plain stack.
   # Governed regions plus the global-services region (global IAM / sign-in events only land there).

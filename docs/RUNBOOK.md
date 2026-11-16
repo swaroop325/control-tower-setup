@@ -37,7 +37,7 @@ GuardDuty and Security Hub each allow one admin per Region. Set `GUARDDUTY_REPLA
 ## Troubleshooting
 | Symptom | Cause / fix |
 |---|---|
-| `InvalidCloudWatchLogsLogGroupArnException` during landing zone | Old `AWSControlTowerCloudTrailRolePolicy` only allows `.../CloudTrailLogs`; the script widens it to `CloudTrailLogs*` |
+| "IAM role AWSControlTowerCloudTrailRole does not exist or have sufficient permissions" during landing zone | The role needs the AWS **managed** policy `service-role/AWSControlTowerCloudTrailRolePolicy` attached; an inline policy of the same name is not accepted. The template and script attach it |
 | `OU does not have a successful config baseline` | OU not registered; layer 1 registers it (`OU_BASELINE_VERSION=5.0` for LZ 4.x) |
 | `Limit exceeded on dimensional spend monitor creation` | One service anomaly monitor per account; layer 1 reuses the existing one |
 | `another account is already enabled as ... delegated administrator` | Set the matching `*_REPLACE_ADMIN=true` |

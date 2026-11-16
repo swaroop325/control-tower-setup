@@ -23,22 +23,36 @@ Parameters:
     Default: "true"
     AllowedValues: ["true", "false"]
     Description: Create the four Control Tower service roles (false when they already exist with the documented definition)
+  CreateLogArchive:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Create the Log Archive account (false when it already exists)
+  CreateAudit:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Create the Audit account (false when it already exists)
   LoggingAccountName:
     Type: String
     Default: Log Archive
   LoggingAccountEmail:
     Type: String
-    Description: Unique, never-used email for the Log Archive account
+    Default: ""
+    Description: Unique, never-used email for the Log Archive account (needed only when it is created)
   SecurityAccountName:
     Type: String
     Default: Audit
   SecurityAccountEmail:
     Type: String
-    Description: Unique, never-used email for the Audit account
+    Default: ""
+    Description: Unique, never-used email for the Audit account (needed only when it is created)
 
 Conditions:
   MakeOu: !Equals [!Ref ExistingSecurityOuId, ""]
   MakeRoles: !Equals [!Ref CreateRoles, "true"]
+  MakeLogArchive: !Equals [!Ref CreateLogArchive, "true"]
+  MakeAudit: !Equals [!Ref CreateAudit, "true"]
 
 Resources:
   SecurityOU:
@@ -52,6 +66,7 @@ Resources:
 
   LoggingAccount:
     Type: "AWS::Organizations::Account"
+    Condition: MakeLogArchive
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
@@ -62,6 +77,7 @@ Resources:
 
   SecurityAccount:
     Type: "AWS::Organizations::Account"
+    Condition: MakeAudit
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
@@ -113,23 +129,8 @@ Resources:
             Principal:
               Service: cloudtrail.amazonaws.com
             Action: "sts:AssumeRole"
-
-  AWSControlTowerCloudTrailRolePolicy:
-    Condition: MakeRoles
-    Type: "AWS::IAM::Policy"
-    Properties:
-      PolicyName: AWSControlTowerCloudTrailRolePolicy
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Action:
-              - "logs:CreateLogStream"
-              - "logs:PutLogEvents"
-            # Landing zone 4.x names the group aws-controltower/CloudTrailLogs-<suffix>
-            Resource: !Sub "arn:${AWS::Partition}:logs:*:*:log-group:aws-controltower/CloudTrailLogs*:*"
-      Roles:
-        - !Ref AWSControlTowerCloudTrailRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSControlTowerCloudTrailRolePolicy"
 
   AWSControlTowerConfigAggregatorRoleForOrganizations:
     Condition: MakeRoles
@@ -179,6 +180,8 @@ Outputs:
   SecurityOuId:
     Value: !If [MakeOu, !Ref SecurityOU, !Ref ExistingSecurityOuId]
   LogArchiveAccountId:
+    Condition: MakeLogArchive
     Value: !GetAtt LoggingAccount.AccountId
   AuditAccountId:
+    Condition: MakeAudit
     Value: !GetAtt SecurityAccount.AccountId

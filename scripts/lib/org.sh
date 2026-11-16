@@ -16,6 +16,14 @@ policy_exists() {  # policy_exists <name> <TYPE>
   [[ -n "$(aws organizations list-policies --filter "$2" --query "Policies[?Name=='$1'].Id | [0]" --output text | first_value)" ]]
 }
 role_exists() { aws iam get-role --role-name "$1" >/dev/null 2>&1; }
+
+# Pre-existing AWSControlTowerCloudTrailRole: Control Tower requires the AWS managed policy
+# AWSControlTowerCloudTrailRolePolicy to be attached (an inline policy of the same name is not accepted).
+ensure_cloudtrail_role_policy() {
+  aws iam attach-role-policy --role-name AWSControlTowerCloudTrailRole \
+    --policy-arn arn:aws:iam::aws:policy/service-role/AWSControlTowerCloudTrailRolePolicy \
+    && log "CloudTrail role managed policy attached"
+}
 lz_arn() { aws controltower list-landing-zones --query 'landingZones[0].arn' --output text 2>/dev/null | first_value; }
 
 # --- cross-account access --------------------------------------------------
