@@ -1,10 +1,52 @@
-# Control Tower Landing Zone (CloudFormation + shell)
+# Control Tower Landing Zone
 
-A layered, declarative AWS Control Tower landing zone built from native CloudFormation
-resources and driven by one idempotent script. No standing Lambda. Anything that already
-exists (organization, landing zone, accounts, OUs, controls, policies) is detected and skipped.
+A layered, declarative AWS Control Tower landing zone built from native CloudFormation resources and driven
+by one idempotent script. No standing Lambda, container or agent: the scripts run locally with your
+credentials and only the templates are sent to CloudFormation. Anything that already exists (organization,
+landing zone, accounts, OUs, controls, policies) is detected and skipped.
+
+![Architecture diagram: operator deploys CloudFormation layers into the management, log archive, audit and member accounts](docs/control-tower-landing-zone.png)
+
+*Editable source: [docs/control-tower-landing-zone.drawio](docs/control-tower-landing-zone.drawio) (open in [draw.io](https://app.diagrams.net)).*
 
 Design and rationale: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Operating procedures: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
+## Highlights
+
+- **Idempotent**: every step looks before acting; re-running is safe.
+- **Layered**: foundation, governance, baseline and on-demand accounts deploy and tear down independently.
+- **Secure by default**: SCPs, region deny, IMDSv2-only EC2 policy, org-wide GuardDuty, Access Analyzer, critical-event alerts.
+- **No secrets in the repo**: account IDs are discovered from Organizations; emails and tunables live in a git-ignored `config.env`.
+- **Plan-first account vending**: `new-account.sh` shows what it would do before `--apply`.
+
+## Prerequisites
+
+- An AWS account that is (or will become) the Organizations management account, with administrator access.
+- AWS CLI v2 configured for that account, plus `bash` and `uuidgen`.
+- `cfn-lint` for `make lint` (`pip install cfn-lint`).
+- Two unused root email addresses for the Log Archive and Audit accounts (only needed to create them).
+
+## Quick start
+
+```
+make config                  # creates config.env from config.env.example; set HOME_REGION, emails, etc.
+make lint                    # offline checks
+make validate                # templates against the CloudFormation API
+make deploy                  # layers 0 -> 1 -> 2 (layer 0 takes 30-60 min)
+```
+
+Then add accounts with `make new-account` (see [Layer 3](#layer-3---add-an-ou-andor-a-new-account)).
+
+## How it deploys
+
+| Layer | Purpose | Key resources |
+|---|---|---|
+| **0 Foundation** | Accounts, roles, landing zone | Security OU, Log Archive + Audit accounts, Control Tower roles, `AWS::ControlTower::LandingZone`, trusted access |
+| **1 Governance** | Guardrails and cost control | OUs, OU registration, preventive + detective controls, SCP/RCP/tag/EC2 declarative policies, budgets |
+| **2 Baseline** | Security services and alerting | GuardDuty / Security Hub / Access Analyzer delegated to Audit, baseline StackSets, event alerts, account hardening |
+| **3 Accounts** | On demand | New OU and/or account through Account Factory, then tag, harden, verify |
+
+The numbered flow in the diagram maps to these layers (steps 2-3 layer 0, 4-5 layer 1, 6-11 layer 2).
 
 ## Repository layout
 
@@ -17,9 +59,9 @@ layer1-governance/         organizational-units.yaml, budgets.yaml, controls.txt
 layer2-baseline/           account-baseline-stackset.yaml, security-account.yaml,
                            event-alerts.yaml, guardduty-detector-stackset.yaml (optional)
 scripts/                   deploy.sh, destroy.sh, new-account.sh (layer 3), harden-accounts.sh, lib/ (common, cfn, org, controls, stacksets)
-tests/lint.sh              offline checks, also run in CI (.github/workflows/lint.yml)
+tests/lint.sh              offline checks (cfn-lint, shell syntax, JSON, parameter wiring, config docs, secret scan)
 Makefile                   make lint | validate | deploy | destroy | harden
-docs/                      ARCHITECTURE.md, RUNBOOK.md
+docs/                      ARCHITECTURE.md, RUNBOOK.md, control-tower-landing-zone.drawio / .png (diagram)
 ```
 
 ## Configuration
